@@ -69,6 +69,12 @@ class ServiceController extends ApiControllerBase
         return $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem logs'));
     }
 
+    public function historyAction()
+    {
+        $backend = new Backend();
+        return $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem history'));
+    }
+
     public function ledAction()
     {
         if (!$this->request->isPost()) {

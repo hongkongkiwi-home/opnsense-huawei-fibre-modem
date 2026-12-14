@@ -1,5 +1,7 @@
 <script>
 $(document).ready(function() {
+    let lastStatusPayload = null;
+
     function formatBytes(bytes) {
         if (bytes === null || bytes === undefined) return '-';
         const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
@@ -24,7 +26,27 @@ $(document).ready(function() {
         return '<span class="label ' + cls + '">' + escapeHtml(text) + '</span>';
     }
 
+    function renderSparkline(values, color, width, height) {
+        const nums = values.filter(v => v !== null && v !== undefined && !isNaN(v));
+        if (nums.length < 2) {
+            return '<span class="text-muted">{{ lang._("Collect at least 2 samples to render trend.") }}</span>';
+        }
+        const min = Math.min.apply(null, nums);
+        const max = Math.max.apply(null, nums);
+        const span = (max - min) || 1;
+        const pad = 4;
+        const pts = nums.map((v, i) => {
+            const x = pad + (i / (nums.length - 1)) * (width - pad * 2);
+            const y = height - pad - ((v - min) / span) * (height - pad * 2);
+            return x.toFixed(1) + ',' + y.toFixed(1);
+        }).join(' ');
+        return '<svg width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height + '">' +
+            '<polyline fill="none" stroke="' + color + '" stroke-width="2" points="' + pts + '"/>' +
+            '</svg>';
+    }
+
     function renderStatus(data) {
+        lastStatusPayload = data;
         if (!data || !data.ok) {
             $('#modem_error_text').text((data && data.error) ? data.error : '{{ lang._("Unable to reach modem.") }}');
             $('#modem_error_box').show();
@@ -69,7 +91,7 @@ $(document).ready(function() {
             ['{{ lang._("Transceiver Temp") }}', tempBadge],
             ['{{ lang._("Supply Voltage") }}', opt.voltage_v !== null ? escapeHtml(opt.voltage_v + ' V (' + opt.voltage_mv + ' mV)') : '-'],
             ['{{ lang._("Laser Bias Current") }}', opt.bias_ma !== null ? escapeHtml(opt.bias_ma + ' mA') : '-'],
-            ['{{ lang._("Wavelengths (Tx / Rx)") }}', (opt.tx_wavelength_nm || '-') + ' nm / ' + (opt.rx_wavelength_nm || '-') + ' nm'],
+            ['{{ lang._("Wavelengths (Tx / Rx)") }}', escapeHtml((opt.tx_wavelength_nm || '-') + ' nm / ' + (opt.rx_wavelength_nm || '-') + ' nm')],
             ['{{ lang._("Module Vendor / SN") }}', escapeHtml((opt.vendor_name || '-') + ' / ' + (opt.vendor_sn || '-'))],
             ['{{ lang._("OLT Class / Tx Power") }}', escapeHtml((opt.olt_budget_class || '-') + (opt.olt_tx_power_dbm !== null ? ' (' + opt.olt_tx_power_dbm + ' dBm)' : ''))],
             ['{{ lang._("PON Traffic (Rx / Tx)") }}', formatBytes(pon.bytes_received) + ' / ' + formatBytes(pon.bytes_sent)],
@@ -105,6 +127,38 @@ $(document).ready(function() {
         });
     }
 
+    function loadHistory() {
+        ajaxGet('/api/huaweifibremodem/service/history', {}, function(data) {
+            if (!data || !data.ok) return;
+            const entries = data.entries || [];
+            const sum = data.summary || {};
+            const fmtStat = (s, unit) => s && s.min !== null ? (s.min + ' / ' + s.avg + ' / ' + s.max + ' ' + unit) : '-';
+            $('#hist_rx_stat').text(fmtStat(sum.rx_power_dbm, 'dBm'));
+            $('#hist_tx_stat').text(fmtStat(sum.tx_power_dbm, 'dBm'));
+            $('#hist_temp_stat').text(fmtStat(sum.temperature_c, '°C'));
+            $('#hist_rx_spark').html(renderSparkline(entries.map(e => e.rx_power_dbm), '#337ab7', 260, 42));
+            $('#hist_temp_spark').html(renderSparkline(entries.map(e => e.temperature_c), '#d9534f', 260, 42));
+
+            if (entries.length === 0) {
+                $('#history_table tbody').html('<tr><td colspan="7" class="text-muted">{{ lang._("No history samples recorded yet. Add a Cron job or refresh periodically.") }}</td></tr>');
+                return;
+            }
+            const recent = entries.slice().reverse().slice(0, 50);
+            $('#history_table tbody').html(recent.map(e => {
+                const t = e.timestamp ? new Date(e.timestamp * 1000).toLocaleString() : '-';
+                return '<tr>' +
+                    '<td>' + escapeHtml(t) + '</td>' +
+                    '<td>' + escapeHtml(e.pon_state || '-') + '</td>' +
+                    '<td>' + escapeHtml(e.rx_power_dbm !== null ? e.rx_power_dbm + ' dBm' : '-') + '</td>' +
+                    '<td>' + escapeHtml(e.tx_power_dbm !== null ? e.tx_power_dbm + ' dBm' : '-') + '</td>' +
+                    '<td>' + escapeHtml(e.temperature_c !== null ? e.temperature_c + ' °C' : '-') + '</td>' +
+                    '<td>' + escapeHtml(e.voltage_v !== null ? e.voltage_v + ' V' : '-') + '</td>' +
+                    '<td>' + escapeHtml((e.cpu_percent ?? '-') + '% / ' + (e.memory_percent ?? '-') + '%') + '</td>' +
+                '</tr>';
+            }).join(''));
+        });
+    }
+
     let cachedLogs = [];
     function renderLogs() {
         const q = ($('#log_filter').val() || '').toLowerCase();
@@ -126,7 +180,21 @@ $(document).ready(function() {
 
     $('#btn_refresh').click(function() { loadStatus(true); });
     $('#btn_load_logs').click(function() { loadLogs(); });
+    $('#btn_load_history').click(function() { loadHistory(); });
     $('#log_filter').on('input', renderLogs);
+
+    $('#btn_export_diag').click(function() {
+        if (!lastStatusPayload) return;
+        const blob = new Blob([JSON.stringify(lastStatusPayload, null, 2)], {type: 'application/json'});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'huawei-fibre-modem-diagnostics.json';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    });
 
     $('.btn-led').click(function() {
         const state = $(this).data('state');
@@ -155,10 +223,9 @@ $(document).ready(function() {
         });
     });
 
+    $('a[href="#tab_history"]').on('shown.bs.tab', function() { loadHistory(); });
     $('a[href="#tab_logs"]').on('shown.bs.tab', function() {
-        if (cachedLogs.length === 0) {
-            loadLogs();
-        }
+        if (cachedLogs.length === 0) loadLogs();
     });
 
     loadStatus(false);
@@ -174,6 +241,7 @@ $(document).ready(function() {
 <ul class="nav nav-tabs" data-tabs="tabs" id="maintabs">
     <li class="active"><a data-toggle="tab" href="#tab_overview">{{ lang._('Overview & Optical') }}</a></li>
     <li><a data-toggle="tab" href="#tab_ports">{{ lang._('Ethernet Ports') }}</a></li>
+    <li><a data-toggle="tab" href="#tab_history">{{ lang._('Signal History') }}</a></li>
     <li><a data-toggle="tab" href="#tab_logs">{{ lang._('Modem Logs') }}</a></li>
 </ul>
 
@@ -186,6 +254,9 @@ $(document).ready(function() {
             <div class="pull-right">
                 <button id="btn_refresh" class="btn btn-primary btn-sm" type="button">
                     <i id="btn_refresh_icon" class="fa fa-refresh"></i> {{ lang._('Refresh') }}
+                </button>
+                <button id="btn_export_diag" class="btn btn-default btn-sm" type="button">
+                    <i class="fa fa-download"></i> {{ lang._('Export JSON') }}
                 </button>
                 <button class="btn btn-default btn-sm btn-led" data-state="on" type="button">
                     <i class="fa fa-lightbulb-o"></i> {{ lang._('LEDs On') }}
@@ -226,6 +297,45 @@ $(document).ready(function() {
                     <th>{{ lang._('Rx Traffic') }}</th>
                     <th>{{ lang._('Tx Traffic') }}</th>
                     <th>{{ lang._('Bad Bytes (Rx / Tx)') }}</th>
+                </tr>
+            </thead>
+            <tbody><tr><td colspan="7" class="text-muted">{{ lang._('Loading...') }}</td></tr></tbody>
+        </table>
+    </div>
+
+    <div id="tab_history" class="tab-pane fade" style="padding: 15px;">
+        <div class="clearfix" style="margin-bottom: 12px;">
+            <div class="pull-left text-muted" style="line-height: 30px;">
+                {{ lang._('Min / Avg / Max — Rx:') }} <b id="hist_rx_stat">-</b> &nbsp;|&nbsp;
+                {{ lang._('Tx:') }} <b id="hist_tx_stat">-</b> &nbsp;|&nbsp;
+                {{ lang._('Temp:') }} <b id="hist_temp_stat">-</b>
+            </div>
+            <div class="pull-right">
+                <button id="btn_load_history" class="btn btn-primary btn-sm" type="button">
+                    <i class="fa fa-refresh"></i> {{ lang._('Reload History') }}
+                </button>
+            </div>
+        </div>
+        <div class="row" style="margin-bottom: 12px;">
+            <div class="col-md-6">
+                <small class="text-muted">{{ lang._('Rx Optical Power Trend (dBm)') }}</small>
+                <div id="hist_rx_spark"></div>
+            </div>
+            <div class="col-md-6">
+                <small class="text-muted">{{ lang._('Transceiver Temperature Trend (°C)') }}</small>
+                <div id="hist_temp_spark"></div>
+            </div>
+        </div>
+        <table id="history_table" class="table table-striped table-condensed">
+            <thead>
+                <tr>
+                    <th>{{ lang._('Timestamp') }}</th>
+                    <th>{{ lang._('PON') }}</th>
+                    <th>{{ lang._('Rx Power') }}</th>
+                    <th>{{ lang._('Tx Power') }}</th>
+                    <th>{{ lang._('Temp') }}</th>
+                    <th>{{ lang._('Voltage') }}</th>
+                    <th>{{ lang._('CPU / RAM') }}</th>
                 </tr>
             </thead>
             <tbody><tr><td colspan="7" class="text-muted">{{ lang._('Loading...') }}</td></tr></tbody>

@@ -1,6 +1,6 @@
 <model>
     <mount>//OPNsense/HuaweiFibreModem/settings</mount>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
     <description>Huawei Fibre Modem (ONT) settings</description>
     <items>
         <enabled type="BooleanField">
@@ -37,5 +37,21 @@
             <Default>0</Default>
             <Required>Y</Required>
         </verify_ssl>
+        <syslog_alerts type="BooleanField">
+            <Default>1</Default>
+            <Required>Y</Required>
+        </syslog_alerts>
+        <temp_warn_c type="IntegerField">
+            <Default>60</Default>
+            <MinimumValue>30</MinimumValue>
+            <MaximumValue>90</MaximumValue>
+            <Required>Y</Required>
+        </temp_warn_c>
+        <temp_crit_c type="IntegerField">
+            <Default>70</Default>
+            <MinimumValue>35</MinimumValue>
+            <MaximumValue>100</MaximumValue>
+            <Required>Y</Required>
+        </temp_crit_c>
     </items>
 </model>

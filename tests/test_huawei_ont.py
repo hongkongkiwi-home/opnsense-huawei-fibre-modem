@@ -109,6 +109,46 @@ class HuaweiOntParserTests(unittest.TestCase):
         self.assertEqual(huawei_ont.eval_optical_health(-27.0, "-28.0 to -9.0dBm"), "warn")
         self.assertEqual(huawei_ont.eval_optical_health(-30.0, "-28.0 to -9.0dBm"), "crit")
 
+    def test_lockout_parser(self):
+        self.assertEqual(
+            huawei_ont.parse_login_page_lockout("var LockLeftTime = '45'; var LoginTimes = '3';"),
+            (45, 3),
+        )
+        self.assertEqual(huawei_ont.parse_login_page_lockout("<html></html>"), (0, 0))
+
+    def test_history_ring_buffer(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile(delete=False) as tf:
+            hist_path = tf.name
+        os.unlink(hist_path)
+        try:
+            huawei_ont.append_history(
+                {
+                    "ok": True,
+                    "timestamp": 1000,
+                    "device": {"pon_state": "O5", "cpu_percent": 3, "memory_percent": 40},
+                    "optical": {"rx_power_dbm": -19.5, "tx_power_dbm": 7.2, "temperature_c": 46.0, "voltage_v": 3.3, "bias_ma": 18.0},
+                },
+                hist_path,
+            )
+            huawei_ont.append_history(
+                {
+                    "ok": True,
+                    "timestamp": 1120,
+                    "device": {"pon_state": "O5", "cpu_percent": 5, "memory_percent": 42},
+                    "optical": {"rx_power_dbm": -20.5, "tx_power_dbm": 7.4, "temperature_c": 48.0, "voltage_v": 3.3, "bias_ma": 19.0},
+                },
+                hist_path,
+            )
+            hist = huawei_ont.read_history(hist_path)
+            self.assertEqual(hist["count"], 2)
+            self.assertEqual(hist["summary"]["rx_power_dbm"]["min"], -20.5)
+            self.assertEqual(hist["summary"]["rx_power_dbm"]["max"], -19.5)
+            self.assertEqual(hist["summary"]["temperature_c"]["avg"], 47.0)
+        finally:
+            if os.path.exists(hist_path):
+                os.unlink(hist_path)
+
     def test_prometheus_metrics(self):
         status = {
             "ok": True,

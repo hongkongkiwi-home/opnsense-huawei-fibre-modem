@@ -13,6 +13,7 @@ import json
 import os
 import re
 import ssl
+import subprocess
 import sys
 import time
 import urllib.error
@@ -23,6 +24,11 @@ from typing import Any, Dict, List, Optional, Tuple
 DEFAULT_CONFIG_PATH = "/usr/local/etc/huawei-fibre-modem/config.json"
 DEFAULT_CACHE_PATH = "/var/run/huawei_fibre_modem_cache.json"
 DEFAULT_LOCK_PATH = "/var/run/huawei_fibre_modem.lock"
+DEFAULT_HISTORY_PATH = "/var/db/huawei_fibre_modem_history.json"
+DEFAULT_ALERT_STATE_PATH = "/var/run/huawei_fibre_modem_alert_state.json"
+
+MAX_HISTORY_ENTRIES = 288
+HISTORY_MIN_INTERVAL = 60
 
 SPEED_MAP = {
     "0": ("10 Mbps", 10),
@@ -127,6 +133,13 @@ def eval_optical_health(value: Optional[float], ref: str) -> str:
     if value < low + margin or value > high - margin:
         return "warn"
     return "ok"
+
+
+def parse_login_page_lockout(html: str) -> Tuple[int, int]:
+    """Return (lock_left_seconds, failed_login_times) from Huawei login page."""
+    lock_m = re.search(r"var\s+LockLeftTime\s*=\s*['\"]?(\d+)['\"]?", html)
+    times_m = re.search(r"var\s+LoginTimes\s*=\s*['\"]?(\d+)['\"]?", html)
+    return (int(lock_m.group(1)) if lock_m else 0, int(times_m.group(1)) if times_m else 0)
 
 
 def parse_optic_page(html: str) -> Dict[str, Any]:
@@ -369,6 +382,143 @@ def parse_userlog_page(html: str) -> List[str]:
     return [line for line in raw.splitlines() if line.strip()]
 
 
+def emit_syslog(priority: str, message: str) -> None:
+    """Log alert to OPNsense syslog under tag huaweifibremodem."""
+    try:
+        subprocess.run(
+            ["/usr/bin/logger", "-t", "huaweifibremodem", "-p", f"daemon.{priority}", message],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except Exception:
+        pass
+
+
+def check_and_emit_alerts(status: Dict[str, Any], cfg: Dict[str, Any], state_path: str = DEFAULT_ALERT_STATE_PATH) -> None:
+    if not cfg.get("syslog_alerts", True) or not status.get("ok"):
+        return
+
+    dev = status.get("device", {})
+    opt = status.get("optical", {})
+    temp_warn = float(cfg.get("temp_warn_c", 60))
+    temp_crit = float(cfg.get("temp_crit_c", 70))
+
+    active_alerts: Dict[str, Tuple[str, str]] = {}
+    pon_state = dev.get("pon_state", "Unknown")
+    if pon_state != "O5":
+        active_alerts["pon_state"] = ("warning", f"PON registration state is {pon_state} (expected O5)")
+
+    if opt.get("rx_status") in ("warn", "crit"):
+        prio = "err" if opt["rx_status"] == "crit" else "warning"
+        active_alerts["rx_power"] = (prio, f"Optical Rx power {opt.get('rx_power_dbm')} dBm ({opt['rx_status']}, ref {opt.get('rx_ref')})")
+
+    if opt.get("tx_status") in ("warn", "crit"):
+        prio = "err" if opt["tx_status"] == "crit" else "warning"
+        active_alerts["tx_power"] = (prio, f"Optical Tx power {opt.get('tx_power_dbm')} dBm ({opt['tx_status']}, ref {opt.get('tx_ref')})")
+
+    temp = opt.get("temperature_c")
+    if temp is not None:
+        if temp >= temp_crit:
+            active_alerts["temp"] = ("err", f"Optical transceiver temperature critical: {temp} C (>= {temp_crit} C)")
+        elif temp >= temp_warn:
+            active_alerts["temp"] = ("warning", f"Optical transceiver temperature elevated: {temp} C (>= {temp_warn} C)")
+
+    prev: Dict[str, str] = {}
+    try:
+        if os.path.exists(state_path):
+            with open(state_path, "r", encoding="utf-8") as fh:
+                prev = json.load(fh)
+    except Exception:
+        prev = {}
+
+    for key, (prio, msg) in active_alerts.items():
+        if prev.get(key) != msg:
+            emit_syslog(prio, msg)
+
+    for key in list(prev.keys()):
+        if key not in active_alerts:
+            emit_syslog("notice", f"Alert cleared: {key}")
+
+    try:
+        new_state = {k: v[1] for k, v in active_alerts.items()}
+        with open(state_path, "w", encoding="utf-8") as fh:
+            json.dump(new_state, fh)
+    except Exception:
+        pass
+
+
+def append_history(status: Dict[str, Any], history_path: str = DEFAULT_HISTORY_PATH) -> None:
+    if not status.get("ok"):
+        return
+    dev = status.get("device", {})
+    opt = status.get("optical", {})
+    ts = int(status.get("timestamp", time.time()))
+    entry = {
+        "timestamp": ts,
+        "pon_state": dev.get("pon_state"),
+        "rx_power_dbm": opt.get("rx_power_dbm"),
+        "tx_power_dbm": opt.get("tx_power_dbm"),
+        "temperature_c": opt.get("temperature_c"),
+        "voltage_v": opt.get("voltage_v"),
+        "bias_ma": opt.get("bias_ma"),
+        "cpu_percent": dev.get("cpu_percent"),
+        "memory_percent": dev.get("memory_percent"),
+    }
+    try:
+        entries: List[Dict[str, Any]] = []
+        if os.path.exists(history_path):
+            with open(history_path, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+                if isinstance(loaded, list):
+                    entries = loaded
+        if entries and (ts - int(entries[-1].get("timestamp", 0))) < HISTORY_MIN_INTERVAL:
+            return
+        entries.append(entry)
+        entries = entries[-MAX_HISTORY_ENTRIES:]
+        os.makedirs(os.path.dirname(history_path) or "/tmp", exist_ok=True)
+        tmp = f"{history_path}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(entries, fh)
+        os.replace(tmp, history_path)
+    except Exception:
+        pass
+
+
+def read_history(history_path: str = DEFAULT_HISTORY_PATH) -> Dict[str, Any]:
+    entries: List[Dict[str, Any]] = []
+    try:
+        if os.path.exists(history_path):
+            with open(history_path, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+                if isinstance(loaded, list):
+                    entries = loaded
+    except Exception:
+        entries = []
+
+    def stats(key: str) -> Dict[str, Optional[float]]:
+        vals = [e[key] for e in entries if e.get(key) is not None]
+        if not vals:
+            return {"min": None, "max": None, "avg": None}
+        return {
+            "min": round(min(vals), 2),
+            "max": round(max(vals), 2),
+            "avg": round(sum(vals) / len(vals), 2),
+        }
+
+    return {
+        "ok": True,
+        "count": len(entries),
+        "summary": {
+            "rx_power_dbm": stats("rx_power_dbm"),
+            "tx_power_dbm": stats("tx_power_dbm"),
+            "temperature_c": stats("temperature_c"),
+        },
+        "entries": entries,
+    }
+
+
 class HuaweiONTClient:
     def __init__(self, base_url: str, username: str, password: str, timeout: int = 8, verify_ssl: bool = False):
         self.base_url = base_url.rstrip("/")
@@ -390,32 +540,52 @@ class HuaweiONTClient:
         encoded = urllib.parse.urlencode(data).encode("utf-8") if data is not None else None
         method = "POST" if data is not None else "GET"
         req = urllib.request.Request(url, data=encoded, method=method)
-        req.add_header("User-Agent", "OPNsense-HuaweiFibreModem/0.1")
+        req.add_header("User-Agent", "OPNsense-HuaweiFibreModem/0.2")
         if headers:
             for k, v in headers.items():
                 req.add_header(k, v)
         with self.opener.open(req, timeout=self.timeout) as resp:
             return resp.read().decode("utf-8-sig", errors="replace")
 
-    def login(self) -> None:
-        if not self.username or not self.password:
-            raise ValueError("Modem username and password must be configured in Settings.")
+    def _submit_login(self, encoded_password: str) -> bool:
         token = self._request("/asp/GetRandCount.asp", data={}).strip()
         if not token:
             raise RuntimeError("Failed to retrieve X_HW_Token from modem.")
-
         body = self._request(
             "/login.cgi",
             data={
                 "UserName": self.username,
-                "PassWord": base64.b64encode(self.password.encode("utf-8")).decode("ascii"),
+                "PassWord": encoded_password,
                 "Language": "english",
                 "x.X_HW_Token": token,
             },
             headers={"Cookie": "Cookie=body:Language:english:id=-1"},
         )
         has_sid = any(c.name == "CookieHttp" and "sid=" in c.value for c in self.cj)
-        if not has_sid or "login.asp" in body.lower():
+        return has_sid and "login.asp" not in body.lower()
+
+    def login(self) -> None:
+        if not self.username or not self.password:
+            raise ValueError("Modem username and password must be configured in Settings.")
+
+        # Pre-check login page for active lockout and PBKDF2 requirement
+        login_html = self._request("/")
+        lock_left, _ = parse_login_page_lockout(login_html)
+        if lock_left > 0:
+            raise RuntimeError(f"Modem login is temporarily locked out ({lock_left}s remaining).")
+
+        use_pbkdf2 = "DVODACOM2WIFI" in login_html and "cfgMode = 'DVODACOM2WIFI'" in login_html
+        if use_pbkdf2:
+            tok = self._request("/asp/GetRandCount.asp", data={}).strip()
+            pbkdf2_raw = self._request(
+                "/getPbkdf2Str.cgi",
+                data={"userName": self.username, "passWord": self.password, "x.X_HW_Token": tok},
+            ).strip()
+            encoded_pw = base64.b64encode(pbkdf2_raw.encode("utf-8")).decode("ascii")
+        else:
+            encoded_pw = base64.b64encode(self.password.encode("utf-8")).decode("ascii")
+
+        if not self._submit_login(encoded_pw):
             raise RuntimeError("Authentication failed (invalid credentials or modem session limit reached).")
         self._logged_in = True
 
@@ -489,7 +659,6 @@ class HuaweiONTClient:
                 data={"x.X_HW_Token": tok},
             )
         except Exception:
-            # Modem may reset connection immediately upon reboot
             pass
         self._logged_in = False
         return {"ok": True, "message": "Reboot command sent to modem."}
@@ -505,6 +674,9 @@ def load_config(path: str) -> Dict[str, Any]:
             "timeout": 8,
             "cache_ttl": 30,
             "verify_ssl": False,
+            "syslog_alerts": True,
+            "temp_warn_c": 60,
+            "temp_crit_c": 70,
         }
     with open(path, "r", encoding="utf-8") as fh:
         return json.load(fh)
@@ -596,13 +768,18 @@ def run_with_lock(lock_path: str, fn):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Huawei ONT client for OPNsense")
-    parser.add_argument("command", choices=["status", "test", "logs", "led", "reboot", "metrics"])
+    parser.add_argument("command", choices=["status", "test", "logs", "led", "reboot", "metrics", "history"])
     parser.add_argument("arg", nargs="?", help="Optional argument (e.g. on|off for led)")
     parser.add_argument("--config", default=DEFAULT_CONFIG_PATH)
     parser.add_argument("--cache", default=DEFAULT_CACHE_PATH)
     parser.add_argument("--lock", default=DEFAULT_LOCK_PATH)
+    parser.add_argument("--history", default=DEFAULT_HISTORY_PATH)
     parser.add_argument("--force", action="store_true", help="Bypass cache")
     args = parser.parse_args()
+
+    if args.command == "history":
+        print(json.dumps(read_history(args.history)))
+        return 0
 
     cfg = load_config(args.config)
     if not cfg.get("enabled") and args.command != "test":
@@ -635,10 +812,13 @@ def main() -> int:
             if args.command in ("status", "metrics"):
                 res = client.fetch_status()
                 write_cache(args.cache, res)
+                append_history(res, args.history)
+                check_and_emit_alerts(res, cfg)
                 return res
             if args.command == "test":
                 st = client.fetch_status()
                 write_cache(args.cache, st)
+                append_history(st, args.history)
                 return {
                     "ok": True,
                     "latency_ms": int((time.monotonic() - t0) * 1000),

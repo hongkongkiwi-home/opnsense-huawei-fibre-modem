@@ -21,7 +21,7 @@
         <id>settings.password</id>
         <label>Password</label>
         <type>password</type>
-        <help>Web login password for the Huawei ONT. Stored in OPNsense config.xml and rendered with 0600 permissions.</help>
+        <help>Web login password for the Huawei ONT. Stored in OPNsense config.xml and rendered to a root-only config file.</help>
     </field>
     <field>
         <id>settings.timeout</id>
@@ -40,5 +40,23 @@
         <label>Verify TLS Certificate</label>
         <type>checkbox</type>
         <help>Verify TLS certificates when connecting via https:// (leave unchecked for self-signed ONT certificates).</help>
+    </field>
+    <field>
+        <id>settings.syslog_alerts</id>
+        <label>Syslog Health Alerts</label>
+        <type>checkbox</type>
+        <help>Emit deduplicated OPNsense syslog alerts (facility huaweifibremodem) when PON drops out of O5, optical power degrades, or transceiver temperature exceeds thresholds.</help>
+    </field>
+    <field>
+        <id>settings.temp_warn_c</id>
+        <label>Temp Warning (°C)</label>
+        <type>text</type>
+        <help>Optical transceiver temperature warning threshold in Celsius (default 60).</help>
+    </field>
+    <field>
+        <id>settings.temp_crit_c</id>
+        <label>Temp Critical (°C)</label>
+        <type>text</type>
+        <help>Optical transceiver temperature critical threshold in Celsius (default 70).</help>
     </field>
 </form>

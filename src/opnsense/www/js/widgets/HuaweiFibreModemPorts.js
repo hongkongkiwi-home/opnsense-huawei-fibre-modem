@@ -10,6 +10,10 @@ export default class HuaweiFibreModemPorts extends BaseTableWidget {
         this.tickTimeout = 30;
     }
 
+    escapeHtml(val) {
+        return $('<div>').text(val === null || val === undefined ? '' : String(val)).html();
+    }
+
     getMarkup() {
         const $container = $('<div></div>');
         const $table = super.createTable('huawei-modem-ports-table', {
@@ -41,7 +45,7 @@ export default class HuaweiFibreModemPorts extends BaseTableWidget {
     async onWidgetTick() {
         const data = await this.ajaxCall('/api/huaweifibremodem/service/status');
         if (!data || !data.ok) {
-            const msg = (data && data.error) ? data.error : this.translations.unavailable;
+            const msg = this.escapeHtml((data && data.error) ? data.error : this.translations.unavailable);
             super.updateTable('huawei-modem-ports-table', [
                 ['-', `<span class="label label-warning">${msg}</span>`, '-', '-', '-']
             ]);
@@ -50,9 +54,9 @@ export default class HuaweiFibreModemPorts extends BaseTableWidget {
 
         const ports = data.ports || [];
         const rows = ports.map(p => [
-            `<b>${p.name}</b>`,
+            `<b>${this.escapeHtml(p.name)}</b>`,
             p.up ? '<span class="label label-success">Up</span>' : '<span class="label label-default">Down</span>',
-            p.speed || '-',
+            this.escapeHtml(p.speed || '-'),
             this.formatBytes(p.rx_bytes),
             this.formatBytes(p.tx_bytes),
         ]);

@@ -30,20 +30,28 @@ Package name: `os-huawei-fibre-modem` (plugin directory
     CPU/RAM, active LAN ports, uptime).
   - **Huawei Fibre Modem (Optical)** — detailed optical & OLT telemetry.
   - **Huawei Fibre Modem (Ports)** — per-port Ethernet link status and traffic.
-- **Modem management**: user log viewer with live search filter, status LED
-  on/off toggle, and ONT reboot with confirmation modal.
+- **Modem management & diagnostics**: user log viewer with live search
+  filter, status LED on/off toggle, ONT reboot with confirmation modal,
+  and one-click diagnostics JSON export.
+- **Signal history & syslog health alerts**: records a rolling history of
+  optical Rx/Tx power and transceiver temperature (rendered as min/avg/max
+  stats + SVG sparklines in the GUI) and emits deduplicated OPNsense syslog
+  alerts (`huaweifibremodem` facility) when PON leaves `O5`, optical power
+  degrades, or transceiver temperature exceeds configurable thresholds.
 - **Safe session & credential handling**: credentials are configured in the
   OPNsense GUI (never hardcoded), stored in OPNsense `config.xml`, and
-  rendered to `/usr/local/etc/huawei-fibre-modem/config.json` with mode
-  `0600`. File-locked polling with configurable cache TTL and clean
-  login/logout per scrape avoids Huawei concurrent-session lockouts.
+  rendered to `/usr/local/etc/huawei-fibre-modem/config.json`. Includes
+  lockout pre-check (`LockLeftTime`), PBKDF2/base64 auth compatibility,
+  file-locked polling with configurable cache TTL, and clean login/logout
+  per scrape.
 - **OPNsense integrations**:
-  - **REST API** (`/api/huaweifibremodem/service/status`, `test`, `logs`,
-    `led`, `reboot`, `metrics`) protected by OPNsense ACLs.
+  - **REST API** (`/api/huaweifibremodem/service/status`, `history`, `test`,
+    `logs`, `led`, `reboot`, `metrics`) protected by OPNsense ACLs.
   - **Prometheus metrics** at `/api/huaweifibremodem/service/metrics`
     (`text/plain; version=0.0.4`).
   - **Cron integration**: exposes *Refresh Huawei Fibre Modem telemetry* in
     **System → Settings → Cron**.
+  - **Syslog & HA XMLRPC Sync** via `etc/inc/plugins.inc.d/huaweifibremodem.inc`.
 
 ## Install
 
@@ -89,6 +97,7 @@ All endpoints require standard OPNsense API authentication and the
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/api/huaweifibremodem/service/status` | Cached JSON telemetry (`?force=1` bypasses cache) |
+| `GET` | `/api/huaweifibremodem/service/history` | Rolling optical power & temperature history + min/avg/max |
 | `POST` | `/api/huaweifibremodem/service/test` | Verify login and return summary + latency |
 | `GET` | `/api/huaweifibremodem/service/logs` | Fetch ONT user logs |
 | `POST` | `/api/huaweifibremodem/service/led` | Toggle ONT LEDs (`{"state": "on" \| "off"}`) |
