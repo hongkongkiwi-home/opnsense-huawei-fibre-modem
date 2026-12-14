@@ -59,4 +59,28 @@
         <type>text</type>
         <help>Optical transceiver temperature critical threshold in Celsius (default 70).</help>
     </field>
+    <field>
+        <id>settings.rx_warn_dbm</id>
+        <label>Rx Power Warning (dBm)</label>
+        <type>text</type>
+        <help>Alert when optical Rx power drops to or below this level (default -25 dBm). Set to -60 to effectively disable Rx power alerts.</help>
+    </field>
+    <field>
+        <id>settings.rx_crit_dbm</id>
+        <label>Rx Power Critical (dBm)</label>
+        <type>text</type>
+        <help>Critical Rx power threshold; must be lower than the warning value (default -28 dBm).</help>
+    </field>
+    <field>
+        <id>settings.history_max_entries</id>
+        <label>History Max Samples</label>
+        <type>text</type>
+        <help>Rolling signal-history samples kept per modem (60-10080). Default 288 is about 4.8 hours at a 60 second interval.</help>
+    </field>
+    <field>
+        <id>settings.history_min_interval</id>
+        <label>History Min Interval (seconds)</label>
+        <type>text</type>
+        <help>Minimum seconds between recorded history samples (10-3600, default 60).</help>
+    </field>
 </form>

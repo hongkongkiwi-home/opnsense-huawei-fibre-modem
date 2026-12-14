@@ -50,6 +50,15 @@ $(document).ready(function() {
             $('#testAct_progress').removeClass('fa fa-spinner fa-pulse');
         });
     });
+
+    $("#grid_modems").UIBootgrid({
+        search: '/api/huaweifibremodem/settings/searchModem',
+        get: '/api/huaweifibremodem/settings/getModem/',
+        set: '/api/huaweifibremodem/settings/setModem/',
+        add: '/api/huaweifibremodem/settings/addModem',
+        del: '/api/huaweifibremodem/settings/delModem/',
+        toggle: '/api/huaweifibremodem/settings/toggleModem/'
+    });
 });
 </script>
 
@@ -67,3 +76,47 @@ $(document).ready(function() {
         </button>
     </div>
 </div>
+
+<div class="content-box" style="padding-bottom: 1.5em;">
+    <h4>{{ lang._('Additional Modems') }}</h4>
+    <p class="text-muted">{{ lang._('Poll more than one Huawei ONT (for example a second line or a lab unit). The modem configured above is the primary instance and always uses the standard status endpoints; additional instances appear in the Status page instance selector and in Prometheus metrics with an ont="name" label.') }}</p>
+    <div class="btn-group" role="group">
+        <button class="btn btn-primary" data-action="add" type="button">
+            <i class="fa fa-plus"></i> {{ lang._('Add modem') }}
+        </button>
+        <button class="btn btn-secondary" data-action="deleteSelected" type="button">
+            <i class="fa fa-trash-o"></i> {{ lang._('Delete') }}
+        </button>
+    </div>
+    <table id="grid_modems" class="table table-condensed table-hover" data-editDialog="DialogModem">
+        <thead>
+            <tr>
+                <th data-column-id="name" data-type="string" data-visible="true">{{ lang._('Name') }}</th>
+                <th data-column-id="modem_url" data-type="string" data-visible="true">{{ lang._('Modem URL') }}</th>
+                <th data-column-id="username" data-type="string" data-visible="true">{{ lang._('Username') }}</th>
+                <th data-column-id="enabled" data-type="bool" data-formatter="booleanlabel" data-visible="true">{{ lang._('Enabled') }}</th>
+                <th data-column-id="commands" data-formatter="commands" data-sortable="false">{{ lang._('Commands') }}</th>
+            </tr>
+        </thead>
+        <tbody></tbody>
+    </table>
+</div>
+
+<div class="modal fade" id="DialogModem" tabindex="-1" role="dialog" aria-hidden="true">
+    <div class="modal-dialog modal-lg" role="document">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title">{{ lang._('Modem Instance') }}</h4>
+                <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
+            </div>
+            <div class="modal-body">
+                {{ partial("layout_partials/base_form", ['fields': modemForm, 'id': 'frm_modem']) }}
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-default" data-dismiss="modal">{{ lang._('Cancel') }}</button>
+                <button type="button" class="btn btn-primary" id="btn_DialogModem_save">{{ lang._('Save') }}</button>
+            </div>
+        </div>
+    </div>
+</div>
+

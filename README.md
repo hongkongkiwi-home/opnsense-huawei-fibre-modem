@@ -114,7 +114,7 @@ password or auto-reboot control:
 | `GET` | `/api/huaweifibremodem/service/history` | Rolling optical power & temperature history + min/avg/max |
 | `POST` | `/api/huaweifibremodem/service/clearHistory` | Clear recorded signal history |
 | `POST` | `/api/huaweifibremodem/service/test` | Verify login and return summary + latency |
-| `GET` | `/api/huaweifibremodem/service/logs` | Fetch ONT user logs |
+| `GET` | `/api/huaweifibremodem/service/logs` | Fetch ONT user logs (successful login/logout entries from the plugin's own scrapes are hidden; add `?raw=1` to include them) |
 | `POST` | `/api/huaweifibremodem/service/led` | Set ONT LED mode (`{"state": "on" \| "off" \| "schedule"}`) |
 | `POST` | `/api/huaweifibremodem/service/ledScheduleAdd` | Add LED-off time window (`start_time`, `end_time`) |
 | `POST` | `/api/huaweifibremodem/service/ledScheduleDel` | Remove an LED-off schedule rule |

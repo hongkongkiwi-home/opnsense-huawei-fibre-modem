@@ -60,7 +60,8 @@ $(document).ready(function() {
         const led = data.led || {};
 
         const ts = data.timestamp ? new Date(data.timestamp * 1000).toLocaleString() : '-';
-        $('#last_updated').text(ts + (data.cached ? ' (cached)' : ' (live)'));
+        const instSuffix = data.instance && data.instance !== 'modem' ? ' — ' + data.instance : '';
+        $('#last_updated').text(ts + (data.cached ? ' (cached)' : ' (live)') + instSuffix);
 
         const ponBadge = dev.pon_state === 'O5'
             ? '<span class="label label-success">O5 (Operation)</span>'
@@ -104,13 +105,17 @@ $(document).ready(function() {
         ].map(r => '<tr><td style="width:40%"><b>' + r[0] + '</b></td><td>' + r[1] + '</td></tr>').join(''));
 
         const ports = data.ports || [];
+        let portRates = {};
+        try { portRates = (lastHistoryData && lastHistoryData.summary && lastHistoryData.summary.port_rates) || {}; } catch (e) { portRates = {}; }
+        const fmtRate = r => (r !== undefined && r !== null && !isNaN(r)) ? r.toFixed(2) + ' Mbps' : '-';
         if (ports.length === 0) {
-            $('#ports_table tbody').html('<tr><td colspan="7" class="text-muted">{{ lang._("No Ethernet ports reported.") }}</td></tr>');
+            $('#ports_table tbody').html('<tr><td colspan="8" class="text-muted">{{ lang._("No Ethernet ports reported.") }}</td></tr>');
         } else {
             $('#ports_table tbody').html(ports.map(p => {
                 const st = p.up
                     ? '<span class="label label-success">Up</span>'
                     : '<span class="label label-default">Down</span>';
+                const pr = portRates[p.name] || {};
                 return '<tr>' +
                     '<td><b>' + escapeHtml(p.name) + '</b></td>' +
                     '<td>' + st + '</td>' +
@@ -119,6 +124,7 @@ $(document).ready(function() {
                     '<td>' + formatBytes(p.rx_bytes) + ' <small class="text-muted">(' + escapeHtml(p.rx_packets) + ' pkts)</small></td>' +
                     '<td>' + formatBytes(p.tx_bytes) + ' <small class="text-muted">(' + escapeHtml(p.tx_packets) + ' pkts)</small></td>' +
                     '<td>' + escapeHtml((p.rx_bad_bytes || 0) + ' / ' + (p.tx_bad_bytes || 0)) + '</td>' +
+                    '<td>' + fmtRate(pr.rx_mbps ? pr.rx_mbps.avg : undefined) + ' / ' + fmtRate(pr.tx_mbps ? pr.tx_mbps.avg : undefined) + '</td>' +
                 '</tr>';
             }).join(''));
         }
@@ -179,13 +185,34 @@ $(document).ready(function() {
             : '<tr><td colspan="5" class="text-muted">{{ lang._("No LAN clients reported (expected in transparent bridge mode).") }}</td></tr>');
     }
 
+    let selectedInstance = '';
     function loadStatus(force) {
         $('#btn_refresh_icon').addClass('fa-spin');
-        ajaxGet('/api/huaweifibremodem/service/status' + (force ? '?force=1' : ''), {}, function(data) {
+        const q = [];
+        if (force) q.push('force=1');
+        if (selectedInstance && selectedInstance !== 'modem') q.push('instance=' + encodeURIComponent(selectedInstance));
+        ajaxGet('/api/huaweifibremodem/service/status' + (q.length ? '?' + q.join('&') : ''), {}, function(data) {
             $('#btn_refresh_icon').removeClass('fa-spin');
             renderStatus(data);
         });
     }
+
+    function loadInstanceList() {
+        ajaxGet('/api/huaweifibremodem/settings/get', {}, function(data) {
+            const modemMap = data && data.settings && data.settings.modems && data.settings.modems.modem ? data.settings.modems.modem : {};
+            const modems = Object.values(modemMap || {});
+            if (!modems.length) return;
+            const $sel = $('#instance_select');
+            $sel.empty().append('<option value="modem">' + escapeHtml('{{ lang._("Primary modem") }}') + '</option>');
+            modems.forEach(m => $sel.append('<option value="' + escapeHtml(m.name || '') + '">' + escapeHtml(m.name || 'modem') + '</option>'));
+            $sel.show();
+        });
+    }
+
+    $('#instance_select').change(function() {
+        selectedInstance = $(this).val() || '';
+        loadStatus(false);
+    });
 
     function loadHistory() {
         ajaxGet('/api/huaweifibremodem/service/history', {}, function(data) {
@@ -228,10 +255,20 @@ $(document).ready(function() {
 
     function loadLogs() {
         $('#modem_logs_pre').text('{{ lang._("Loading logs from modem...") }}');
-        ajaxGet('/api/huaweifibremodem/service/logs', {}, function(data) {
+        const url = $('#logs_show_login').prop('checked')
+            ? '/api/huaweifibremodem/service/logs?raw=1'
+            : '/api/huaweifibremodem/service/logs';
+        ajaxGet(url, {}, function(data) {
             if (data && data.ok) {
                 cachedLogs = data.lines || [];
                 renderLogs();
+                const hidden = data.hidden_login_entries || 0;
+                const $note = $('#log_hidden_note');
+                if (hidden > 0) {
+                    $note.text('{{ lang._("%s login or session entries from periodic modem logins by this plugin are hidden. Tick Show login entries and reload to see them.") }}'.replace('%s', hidden)).show();
+                } else {
+                    $note.text('').hide();
+                }
             } else {
                 $('#modem_logs_pre').text((data && data.error) ? data.error : '{{ lang._("Failed to load logs.") }}');
             }
@@ -280,6 +317,7 @@ $(document).ready(function() {
         });
     });
     $('#log_filter').on('input', renderLogs);
+    $('#logs_show_login').change(function() { loadLogs(); });
 
     $('#btn_export_diag').click(function() {
         if (!lastStatusPayload) return;
@@ -523,6 +561,7 @@ $(document).ready(function() {
                 {{ lang._('Last updated:') }} <span id="last_updated">-</span>
             </div>
             <div class="pull-right">
+                <select id="instance_select" class="form-control input-sm" style="display:none; width:auto; vertical-align:middle; margin-right:4px;" title="{{ lang._('Modem instance') }}"></select>
                 <select id="auto_refresh_select" class="form-control input-sm" style="display:inline-block; width:auto; vertical-align:middle; margin-right:4px;" title="{{ lang._('Auto-refresh interval') }}">
                     <option value="0">{{ lang._('Auto: Off') }}</option>
                     <option value="15">{{ lang._('Auto: 15s') }}</option>
@@ -574,10 +613,12 @@ $(document).ready(function() {
                     <th>{{ lang._('Rx Traffic') }}</th>
                     <th>{{ lang._('Tx Traffic') }}</th>
                     <th>{{ lang._('Bad Bytes (Rx / Tx)') }}</th>
+                    <th>{{ lang._('Avg Rate (Rx / Tx)') }}</th>
                 </tr>
             </thead>
-            <tbody><tr><td colspan="7" class="text-muted">{{ lang._('Loading...') }}</td></tr></tbody>
+            <tbody><tr><td colspan="8" class="text-muted">{{ lang._('Loading...') }}</td></tr></tbody>
         </table>
+        <p class="text-muted"><small>{{ lang._('Avg rate is computed from recorded signal-history counters (see Signal History tab).') }}</small></p>
     </div>
 
     <div id="tab_history" class="tab-pane fade" style="padding: 15px;">
@@ -799,6 +840,9 @@ $(document).ready(function() {
                 <option value="30">{{ lang._('Auto: 30s') }}</option>
                 <option value="60">{{ lang._('Auto: 60s') }}</option>
             </select>
+            <label class="checkbox-inline" style="margin-left: 10px;">
+                <input type="checkbox" id="logs_show_login" value="option1"/> {{ lang._('Show login entries') }}
+            </label>
             <button id="btn_load_logs" class="btn btn-primary btn-sm" type="button">
                 <i class="fa fa-refresh"></i> {{ lang._('Reload Logs') }}
             </button>
@@ -806,6 +850,7 @@ $(document).ready(function() {
                 <i class="fa fa-file-text-o"></i> {{ lang._('OPNsense Syslog Alerts') }}
             </a>
         </div>
+        <div id="log_hidden_note" class="text-muted" style="margin-bottom: 6px; font-size: 12px; display: none;"></div>
         <pre id="modem_logs_pre" style="max-height: 520px; overflow: auto; font-size: 12px;">{{ lang._('Click Reload Logs to fetch user logs from the ONT.') }}</pre>
     </div>
 </div>

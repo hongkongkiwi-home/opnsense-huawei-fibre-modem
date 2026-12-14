@@ -40,11 +40,71 @@ class SettingsController extends ApiMutableModelControllerBase
     {
         $result = parent::setAction();
         if (($result['result'] ?? '') === 'saved') {
-            $backend = new Backend();
-            $backend->configdRun('template reload OPNsense/HuaweiFibreModem');
-            @chmod('/usr/local/etc/huawei-fibre-modem/config.json', 0600);
-            @unlink('/var/run/huawei_fibre_modem_cache.json');
+            $this->applyConfig();
         }
         return $result;
+    }
+
+    /* Additional modem instances (multi-ONT support) */
+
+    public function searchModemAction()
+    {
+        return $this->searchBase('modems.modem', null, 'name');
+    }
+
+    public function getModemAction($uuid = null)
+    {
+        return $this->getBase('modem', 'modems.modem', $uuid);
+    }
+
+    public function addModemAction()
+    {
+        $result = $this->addBase('modem', 'modems.modem');
+        if (($result['result'] ?? '') === 'saved') {
+            $this->applyConfig();
+        }
+        return $result;
+    }
+
+    public function setModemAction($uuid)
+    {
+        $result = $this->setBase('modem', 'modems.modem', $uuid);
+        if (($result['result'] ?? '') === 'saved') {
+            $this->applyConfig();
+        }
+        return $result;
+    }
+
+    public function delModemAction($uuid)
+    {
+        $result = $this->delBase('modems.modem', $uuid);
+        if (($result['result'] ?? '') === 'deleted') {
+            $this->applyConfig();
+        }
+        return $result;
+    }
+
+    public function toggleModemAction($uuid, $enabled = null)
+    {
+        $result = $this->toggleBase('modems.modem', $uuid, $enabled);
+        if (!empty($result['changed'])) {
+            $this->applyConfig();
+        }
+        return $result;
+    }
+
+    /**
+     * Re-render config.json and drop every per-instance telemetry cache so
+     * polls pick up new URLs/credentials immediately.
+     */
+    private function applyConfig()
+    {
+        $backend = new Backend();
+        $backend->configdRun('template reload OPNsense/HuaweiFibreModem');
+        @chmod('/usr/local/etc/huawei-fibre-modem/config.json', 0600);
+        foreach (glob('/var/run/huawei_fibre_modem_*_cache.json') ?: [] as $f) {
+            @unlink($f);
+        }
+        @unlink('/var/run/huawei_fibre_modem_cache.json');
     }
 }

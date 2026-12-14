@@ -9,5 +9,30 @@
   "verify_ssl": {{ 'true' if cfg.verify_ssl|default('0') == '1' else 'false' }},
   "syslog_alerts": {{ 'true' if cfg.syslog_alerts|default('1') == '1' else 'false' }},
   "temp_warn_c": {{ cfg.temp_warn_c|default('60')|int }},
-  "temp_crit_c": {{ cfg.temp_crit_c|default('70')|int }}
+  "temp_crit_c": {{ cfg.temp_crit_c|default('70')|int }},
+  "rx_warn_dbm": {{ cfg.rx_warn_dbm|default('-25')|int }},
+  "rx_crit_dbm": {{ cfg.rx_crit_dbm|default('-28')|int }},
+  "history_max_entries": {{ cfg.history_max_entries|default('288')|int }},
+  "history_min_interval": {{ cfg.history_min_interval|default('60')|int }}
+  {%- if helpers.exists('OPNsense.HuaweiFibreModem.settings.modems.modem') %},
+  "extra_instances": [
+    {%- for modem in OPNsense.HuaweiFibreModem.settings.modems.modem %}
+    {
+      "name": {{ modem.name|default('modem2')|tojson }},
+      "enabled": {{ 'true' if modem.enabled|default('0') == '1' else 'false' }},
+      "modem_url": {{ modem.modem_url|default('http://192.168.100.1')|tojson }},
+      "username": {{ modem.username|default('')|tojson }},
+      "password": {{ modem.password|default('')|tojson }},
+      "timeout": {{ modem.timeout|default('8')|int }},
+      "cache_ttl": {{ modem.cache_ttl|default('30')|int }},
+      "verify_ssl": {{ 'true' if modem.verify_ssl|default('0') == '1' else 'false' }},
+      "syslog_alerts": {{ 'true' if modem.syslog_alerts|default('1') == '1' else 'false' }},
+      "temp_warn_c": {{ modem.temp_warn_c|default('60')|int }},
+      "temp_crit_c": {{ modem.temp_crit_c|default('70')|int }},
+      "rx_warn_dbm": {{ modem.rx_warn_dbm|default('-25')|int }},
+      "rx_crit_dbm": {{ modem.rx_crit_dbm|default('-28')|int }}
+    }{{ "," if not loop.last }}
+    {%- endfor %}
+  ]
+  {%- endif %}
 }

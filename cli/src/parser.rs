@@ -950,6 +950,29 @@ pub fn parse_userlog_page(html: &str) -> Vec<String> {
         .collect()
 }
 
+/// True for ONT log entries caused by this plugin's own periodic web login
+/// (successful login/logout/session notices). Failed, denied or locked-out
+/// login attempts are never filtered so brute-force noise stays visible.
+pub fn is_login_session_entry(line: &str) -> bool {
+    let l = line.to_lowercase();
+    let session = l.contains("login")
+        || l.contains("log in")
+        || l.contains("logged in")
+        || l.contains("logined")
+        || l.contains("logout")
+        || l.contains("log out")
+        || l.contains("logged out");
+    let failure = l.contains("fail")
+        || l.contains("error")
+        || l.contains("lock")
+        || l.contains("deny")
+        || l.contains("denied")
+        || l.contains("invalid")
+        || l.contains("wrong")
+        || l.contains("incorrect");
+    session && !failure
+}
+
 pub fn parse_self_test_page(html: &str) -> serde_json::Value {
     let Some(c) = Regex::new(r"new\s+SelfTestResultClass\(([^)]+)\)").unwrap().captures(html) else {
         return serde_json::json!({"ok": false, "checks": {}});
@@ -1044,13 +1067,26 @@ pub fn build_health_summary(status: &StatusPayload) -> serde_json::Value {
     })
 }
 
-pub fn format_prometheus_metrics(status: Option<&StatusPayload>) -> String {
+pub fn format_prometheus_metrics(status: Option<&StatusPayload>, instance: Option<&str>) -> String {
+    // ont="<instance>" separates metrics from multiple modems; absent for the
+    // legacy single-modem disabled/error output.
+    let ont_prefix = instance
+        .filter(|i| !i.is_empty())
+        .map(|i| format!("ont=\"{}\",", i.replace('"', "")))
+        .unwrap_or_default();
     let Some(st) = status else {
-        return "# HELP huawei_ont_up Whether the Huawei ONT scrape succeeded\n# TYPE huawei_ont_up gauge\nhuawei_ont_up 0\n".to_string();
+        let lbl = if ont_prefix.is_empty() {
+            String::new()
+        } else {
+            format!("{{{}}}", ont_prefix.trim_end_matches(','))
+        };
+        return format!(
+            "# HELP huawei_ont_up Whether the Huawei ONT scrape succeeded\n# TYPE huawei_ont_up gauge\nhuawei_ont_up{lbl} 0\n"
+        );
     };
     let model = st.device.model.replace('"', "");
     let sn = st.device.serial_number.replace('"', "");
-    let labels = format!("model=\"{model}\",serial=\"{sn}\"");
+    let labels = format!("{ont_prefix}model=\"{model}\",serial=\"{sn}\"");
     let mut lines = Vec::new();
     let mut metric = |typ: &str, name: &str, help: &str, val: f64, extra: Option<&str>| {
         let lbl = match extra {
@@ -1219,5 +1255,76 @@ new LANStats("InternetGatewayDevice.X_HW_DEBUG.AMP.LANPort.1.Statistics","100","
         assert_eq!(clients.len(), 1);
         assert_eq!(clients[0].hostname, "opnsense");
         assert_eq!(clients[0].ip_address, "192.168.100.2");
+    }
+
+    #[test]
+    fn test_wlan_wan6_and_prometheus_labels() {
+        let wlan = parse_wlan_page(
+            r#"var SSIDInfos = new Array(new stSSIDInfo("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1","1","HKT-WiFi","WPA2PSK","6"),null);"#,
+        );
+        assert!(wlan.supported);
+        assert_eq!(wlan.networks.len(), 1);
+        assert_eq!(wlan.networks[0].ssid, "HKT-WiFi");
+        assert!(wlan.networks[0].enabled);
+        assert_eq!(wlan.networks[0].channel, "6");
+        assert_eq!(wlan.networks[0].auth_mode, "WPA2PSK");
+
+        assert_eq!(parse_wlan_page("no wlan data here").supported, false);
+        assert_eq!(parse_wlan_hostinfo_page("new stWlanHost(\"d\",\"aa\",\"bb\")"), Some(1));
+        assert_eq!(parse_wlan_hostinfo_page("empty"), None);
+
+        let wan = parse_wan_list_page(
+            r#"new WanIP("InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WIPPort.1","Connected","Route","2001:db8::1","2001:db8::/64","0","INTERNET,INTERNET6","0","0","0","100","INTERNET",null);"#,
+        );
+        assert_eq!(wan.len(), 1);
+        assert_eq!(wan[0].ipv6_address, "2001:db8::1");
+        assert_eq!(wan[0].ipv6_prefix, "2001:db8::/64");
+
+        let out = format_prometheus_metrics(None, Some("lab"));
+        assert!(out.contains("huawei_ont_up{ont=\"lab\"} 0"));
+
+        let st = StatusPayload {
+            ok: true,
+            timestamp: 1,
+            cached: false,
+            modem_url: String::new(),
+            instance: "modem".into(),
+            device: DeviceInfo { pon_state: "O5".into(), ..Default::default() },
+            optical: OpticalInfo { los_status: Some(1), ..Default::default() },
+            ports: Vec::new(),
+            led: LedInfo::default(),
+            auto_reboot: AutoRebootInfo::default(),
+            provisioning: ProvisioningInfo::default(),
+            wifi: WifiInfo::default(),
+        };
+        let m = format_prometheus_metrics(Some(&st), Some("modem"));
+        assert!(m.contains("huawei_ont_los_active{"));
+        assert!(m.contains("# TYPE huawei_ont_pon_bytes_sent counter"));
+        assert!(m.contains("ont=\"modem\",model="));
+    }
+
+    #[test]
+    fn test_login_session_filtering() {
+        // Successful session entries from our own periodic scrapes: filtered.
+        assert!(is_login_session_entry(
+            "2026-12-15 01:00:00 User huaweiadmin has logged in from 192.168.1.1 successfully"
+        ));
+        assert!(is_login_session_entry(
+            "2026-12-15 01:00:31 User huaweiadmin logout from 192.168.1.1"
+        ));
+        assert!(is_login_session_entry("Web user login success, IP: 192.168.1.1"));
+        // Real events and auth failures: kept.
+        assert!(!is_login_session_entry(
+            "User login password error, 2 attempts remaining"
+        ));
+        assert!(!is_login_session_entry(
+            "User account locked after 5 failed login attempts"
+        ));
+        assert!(!is_login_session_entry(
+            "PON LOS alarm, received optical power is too low"
+        ));
+        assert!(!is_login_session_entry(
+            "Configuration saved by user huaweiadmin"
+        ));
     }
 }

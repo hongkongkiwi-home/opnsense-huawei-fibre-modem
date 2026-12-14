@@ -1,0 +1,80 @@
+<form>
+    <field>
+        <id>modem.name</id>
+        <label>Instance Name</label>
+        <type>text</type>
+        <help>Short unique name for this modem, used on the Status page selector and in syslog alerts / Prometheus ont labels (letters, digits, dots, dashes).</help>
+    </field>
+    <field>
+        <id>modem.enabled</id>
+        <label>Enable</label>
+        <type>checkbox</type>
+        <help>Enable polling and telemetry for this modem.</help>
+    </field>
+    <field>
+        <id>modem.modem_url</id>
+        <label>Modem URL</label>
+        <type>text</type>
+        <help>Base URL of the Huawei ONT web interface (for example http://192.168.100.2).</help>
+    </field>
+    <field>
+        <id>modem.username</id>
+        <label>Username</label>
+        <type>text</type>
+        <help>Web login username for this ONT.</help>
+    </field>
+    <field>
+        <id>modem.password</id>
+        <label>Password</label>
+        <type>password</type>
+        <help>Web login password for this ONT.</help>
+    </field>
+    <field>
+        <id>modem.timeout</id>
+        <label>HTTP Timeout (seconds)</label>
+        <type>text</type>
+        <help>Per-request HTTP timeout when talking to this modem (2-30 seconds).</help>
+    </field>
+    <field>
+        <id>modem.cache_ttl</id>
+        <label>Cache TTL (seconds)</label>
+        <type>text</type>
+        <help>Cache this modem's telemetry responses for this many seconds (0 disables caching).</help>
+    </field>
+    <field>
+        <id>modem.verify_ssl</id>
+        <label>Verify TLS Certificate</label>
+        <type>checkbox</type>
+        <help>Verify TLS certificates when connecting via https:// (leave unchecked for self-signed ONT certificates).</help>
+    </field>
+    <field>
+        <id>modem.syslog_alerts</id>
+        <label>Syslog Health Alerts</label>
+        <type>checkbox</type>
+        <help>Emit deduplicated syslog alerts (facility huaweifibremodem, tagged with this instance name) for this modem.</help>
+    </field>
+    <field>
+        <id>modem.temp_warn_c</id>
+        <label>Temp Warning (°C)</label>
+        <type>text</type>
+        <help>Transceiver temperature warning threshold in Celsius (default 60).</help>
+    </field>
+    <field>
+        <id>modem.temp_crit_c</id>
+        <label>Temp Critical (°C)</label>
+        <type>text</type>
+        <help>Transceiver temperature critical threshold in Celsius (default 70).</help>
+    </field>
+    <field>
+        <id>modem.rx_warn_dbm</id>
+        <label>Rx Power Warning (dBm)</label>
+        <type>text</type>
+        <help>Alert when this modem's optical Rx power drops to or below this level (default -25 dBm).</help>
+    </field>
+    <field>
+        <id>modem.rx_crit_dbm</id>
+        <label>Rx Power Critical (dBm)</label>
+        <type>text</type>
+        <help>Critical Rx power threshold for this modem; must be lower than the warning value (default -28 dBm).</help>
+    </field>
+</form>

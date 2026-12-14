@@ -42,6 +42,7 @@ class IndexController extends BaseIndexController
     {
         $this->view->title = gettext('Huawei Fibre Modem — Settings');
         $this->view->settingsForm = $this->getForm('settings');
+        $this->view->modemForm = $this->getForm('modem');
         $this->view->pick('OPNsense/HuaweiFibreModem/settings');
     }
 }

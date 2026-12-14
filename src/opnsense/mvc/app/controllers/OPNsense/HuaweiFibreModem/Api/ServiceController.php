@@ -49,13 +49,26 @@ class ServiceController extends ApiControllerBase
     {
         $backend = new Backend();
         $force = $this->request->getQuery('force', 'int', 0);
-        $action = $force ? 'huaweifibremodem refresh' : 'huaweifibremodem status';
-        return $this->decodeJsonOutput((string)$backend->configdRun($action));
+        $instance = preg_replace('/[^a-zA-Z0-9._\-]/', '', (string)$this->request->getQuery('instance', 'string', ''));
+        if ($force) {
+            if ($instance !== '' && $instance !== 'modem') {
+                return $this->decodeJsonOutput((string)$backend->configdpRun('huaweifibremodem status_one', [$instance]));
+            }
+            return $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem refresh'));
+        }
+        if ($instance !== '' && $instance !== 'modem') {
+            return $this->decodeJsonOutput((string)$backend->configdpRun('huaweifibremodem status_one', [$instance]));
+        }
+        return $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem status'));
     }
 
     public function healthAction()
     {
         $backend = new Backend();
+        $instance = preg_replace('/[^a-zA-Z0-9._\-]/', '', (string)$this->request->getQuery('instance', 'string', ''));
+        if ($instance !== '' && $instance !== 'modem') {
+            return $this->decodeJsonOutput((string)$backend->configdpRun('huaweifibremodem health_one', [$instance]));
+        }
         return $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem health'));
     }
 
@@ -72,6 +85,9 @@ class ServiceController extends ApiControllerBase
     public function logsAction()
     {
         $backend = new Backend();
+        if ((string)$this->request->get('raw') === '1') {
+            return $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem logs_raw'));
+        }
         return $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem logs'));
     }
 

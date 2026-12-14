@@ -7,7 +7,7 @@ use base64::Engine;
 use parser::*;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -23,8 +23,35 @@ const DEFAULT_LOCK_PATH: &str = "/var/run/huawei_fibre_modem.lock";
 const DEFAULT_HISTORY_PATH: &str = "/var/db/huawei_fibre_modem_history.json";
 const DEFAULT_ALERT_STATE_PATH: &str = "/var/run/huawei_fibre_modem_alert_state.json";
 const PW_STAGE_FILE: &str = "/var/run/huawei_fibre_modem_pw.tmp";
-const MAX_HISTORY_ENTRIES: usize = 288;
-const HISTORY_MIN_INTERVAL: i64 = 60;
+
+/// Keep instance file tags filesystem-safe (used in /var/run and /var/db paths).
+fn sanitize_tag(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+        .collect()
+}
+
+/// Acquire the global scrape lock, retrying briefly before proceeding with a
+/// syslog warning instead of silently racing the modem with concurrent requests.
+fn acquire_lock(lock_path: &str) -> Option<FileLock> {
+    let mut lock = FileLock::acquire(lock_path).ok();
+    if lock.is_none() {
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(500));
+            if let Ok(l) = FileLock::acquire(lock_path) {
+                lock = Some(l);
+                break;
+            }
+        }
+        if lock.is_none() {
+            emit_syslog(
+                "warning",
+                "Could not acquire lock; proceeding without one, concurrent modem scrapes possible.",
+            );
+        }
+    }
+    lock
+}
 
 #[derive(Debug, Clone, Deserialize)]
 struct Config {
@@ -48,6 +75,72 @@ struct Config {
     temp_warn_c: f64,
     #[serde(default = "default_temp_crit")]
     temp_crit_c: f64,
+    #[serde(default = "default_rx_warn")]
+    rx_warn_dbm: f64,
+    #[serde(default = "default_rx_crit")]
+    rx_crit_dbm: f64,
+    #[serde(default = "default_hist_max")]
+    history_max_entries: usize,
+    #[serde(default = "default_hist_interval")]
+    history_min_interval: i64,
+    #[serde(default)]
+    extra_instances: Vec<InstanceConfig>,
+}
+
+/// One modem instance. The primary modem is carried by the flat legacy fields of
+/// `Config`; `extra_instances` holds additional modems (multi-ONT support).
+#[derive(Debug, Clone, Deserialize, Default)]
+struct InstanceConfig {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default = "default_modem_url")]
+    modem_url: String,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default = "default_timeout")]
+    timeout: u64,
+    #[serde(default = "default_cache_ttl")]
+    cache_ttl: i64,
+    #[serde(default)]
+    verify_ssl: bool,
+    #[serde(default = "default_true")]
+    syslog_alerts: bool,
+    #[serde(default = "default_temp_warn")]
+    temp_warn_c: f64,
+    #[serde(default = "default_temp_crit")]
+    temp_crit_c: f64,
+    #[serde(default = "default_rx_warn")]
+    rx_warn_dbm: f64,
+    #[serde(default = "default_rx_crit")]
+    rx_crit_dbm: f64,
+}
+
+impl InstanceConfig {
+    fn inst_name(&self) -> &str {
+        if self.name.is_empty() {
+            "modem"
+        } else {
+            &self.name
+        }
+    }
+
+    /// Path tag used to separate per-instance state files. The primary modem
+    /// ("modem") keeps the legacy unsuffixed paths so existing history survives.
+    fn tag(&self) -> String {
+        if self.name.is_empty() || self.name == "modem" {
+            String::new()
+        } else {
+            sanitize_tag(&self.name)
+        }
+    }
+
+    fn is_primary(&self) -> bool {
+        self.tag().is_empty()
+    }
 }
 
 fn default_modem_url() -> String {
@@ -68,6 +161,18 @@ fn default_temp_warn() -> f64 {
 fn default_temp_crit() -> f64 {
     70.0
 }
+fn default_rx_warn() -> f64 {
+    -25.0
+}
+fn default_rx_crit() -> f64 {
+    -28.0
+}
+fn default_hist_max() -> usize {
+    288
+}
+fn default_hist_interval() -> i64 {
+    60
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -80,8 +185,63 @@ impl Default for Config {
             cache_ttl: default_cache_ttl(),
             verify_ssl: false,
             syslog_alerts: true,
-            temp_warn_c: 60.0,
-            temp_crit_c: 70.0,
+            temp_warn_c: default_temp_warn(),
+            temp_crit_c: default_temp_crit(),
+            rx_warn_dbm: default_rx_warn(),
+            rx_crit_dbm: default_rx_crit(),
+            history_max_entries: default_hist_max(),
+            history_min_interval: default_hist_interval(),
+            extra_instances: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    /// All modem instances: the legacy primary modem first, then extras.
+    fn resolve_instances(&self) -> Vec<InstanceConfig> {
+        let primary = InstanceConfig {
+            name: String::new(),
+            enabled: self.enabled,
+            modem_url: self.modem_url.clone(),
+            username: self.username.clone(),
+            password: self.password.clone(),
+            timeout: self.timeout,
+            cache_ttl: self.cache_ttl,
+            verify_ssl: self.verify_ssl,
+            syslog_alerts: self.syslog_alerts,
+            temp_warn_c: self.temp_warn_c,
+            temp_crit_c: self.temp_crit_c,
+            rx_warn_dbm: self.rx_warn_dbm,
+            rx_crit_dbm: self.rx_crit_dbm,
+        };
+        let mut v = vec![primary];
+        v.extend(self.extra_instances.iter().cloned());
+        v
+    }
+}
+
+/// Per-instance state file locations.
+struct Paths {
+    cache: String,
+    history: String,
+    alerts: String,
+    session: String,
+}
+
+fn paths_for(tag: &str) -> Paths {
+    if tag.is_empty() {
+        Paths {
+            cache: DEFAULT_CACHE_PATH.to_string(),
+            history: DEFAULT_HISTORY_PATH.to_string(),
+            alerts: DEFAULT_ALERT_STATE_PATH.to_string(),
+            session: "/var/run/huawei_fibre_modem_session.json".to_string(),
+        }
+    } else {
+        Paths {
+            cache: format!("/var/run/huawei_fibre_modem_{tag}_cache.json"),
+            history: format!("/var/db/huawei_fibre_modem_{tag}_history.json"),
+            alerts: format!("/var/run/huawei_fibre_modem_{tag}_alert_state.json"),
+            session: format!("/var/run/huawei_fibre_modem_{tag}_session.json"),
         }
     }
 }
@@ -97,6 +257,16 @@ struct HistoryEntry {
     bias_ma: Option<f64>,
     cpu_percent: Option<i64>,
     memory_percent: Option<i64>,
+    /// Per-Ethernet-port counters at sample time (throughput rates are derived
+    /// between consecutive samples). Defaults keep pre-0.7 history files loadable.
+    #[serde(default)]
+    ports: BTreeMap<String, PortSample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct PortSample {
+    rx_bytes: u64,
+    tx_bytes: u64,
 }
 
 fn now_ts() -> i64 {
@@ -141,21 +311,94 @@ fn write_cache(path: &str, data: &StatusPayload) {
     }
 }
 
+/// Reused web-session state (item: keep the ONT session alive between polls to
+/// halve login/logout churn). Stored in its own 0600 file, never serialized to
+/// API consumers.
+const SESSION_TTL: i64 = 240;
+
+#[derive(Deserialize)]
+struct SessionState {
+    cookie: String,
+    ts: i64,
+}
+
+fn read_session(path: &str) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
+    let st: SessionState = serde_json::from_str(&raw).ok()?;
+    if st.cookie.is_empty() || (now_ts() - st.ts) >= SESSION_TTL {
+        return None;
+    }
+    Some(st.cookie)
+}
+
+fn write_session(path: &str, cookie: &str) {
+    let tmp = format!("{path}.tmp.{}", std::process::id());
+    if let Ok(s) = serde_json::to_string(&serde_json::json!({"cookie": cookie, "ts": now_ts()})) {
+        if fs::write(&tmp, s).is_ok() {
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+            let _ = fs::rename(&tmp, path);
+        }
+    }
+}
+
+/// Full telemetry scrape for one modem instance: tries the cached session first
+/// (fresh-login retry on expiry), then records cache/history/alerts. Polling
+/// commands keep the ONT session alive for reuse; only failures log out.
+fn scrape_instance(
+    client: &mut HuaweiClient,
+    inst: &InstanceConfig,
+    cfg: &Config,
+    paths: &Paths,
+) -> Result<StatusPayload, String> {
+    let scrape = |client: &mut HuaweiClient| -> Result<StatusPayload, String> {
+        let st = client.fetch_status(inst)?;
+        write_cache(&paths.cache, &st);
+        append_history(&st, &paths.history, cfg.history_max_entries, cfg.history_min_interval);
+        check_and_emit_alerts(&st, inst, &paths.alerts);
+        Ok(st)
+    };
+
+    if let Some(cookie) = read_session(&paths.session) {
+        client.cookie_sid = Some(cookie);
+        if let Ok(st) = scrape(client) {
+            if let Some(c) = &client.cookie_sid {
+                write_session(&paths.session, c);
+            }
+            return Ok(st);
+        }
+        // Stale/expired session: drop it and fall through to a fresh login.
+        client.cookie_sid = None;
+        let _ = fs::remove_file(&paths.session);
+    }
+
+    client.login()?;
+    let st = scrape(client)?;
+    if let Some(c) = &client.cookie_sid {
+        write_session(&paths.session, c);
+    }
+    Ok(st)
+}
+
 fn emit_syslog(priority: &str, msg: &str) {
     let _ = Command::new("/usr/bin/logger")
         .args(["-t", "huaweifibremodem", "-p", &format!("daemon.{priority}"), msg])
         .output();
 }
 
-fn check_and_emit_alerts(status: &StatusPayload, cfg: &Config) {
-    if !cfg.syslog_alerts || !status.ok {
+fn check_and_emit_alerts(status: &StatusPayload, inst: &InstanceConfig, alert_state_path: &str) {
+    if !inst.syslog_alerts || !status.ok {
         return;
     }
     let mut active: HashMap<String, (&str, String)> = HashMap::new();
+    let who = if inst.is_primary() {
+        String::new()
+    } else {
+        format!(" [{}]", inst.inst_name())
+    };
     if status.device.pon_state != "O5" {
         active.insert(
             "pon_state".into(),
-            ("warning", format!("PON registration state is {} (expected O5)", status.device.pon_state)),
+            ("warning", format!("PON registration state is {} (expected O5){who}", status.device.pon_state)),
         );
     }
     if matches!(status.optical.rx_status.as_str(), "warn" | "crit") {
@@ -185,20 +428,20 @@ fn check_and_emit_alerts(status: &StatusPayload, cfg: &Config) {
         );
     }
     if let Some(t) = status.optical.temperature_c {
-        if t >= cfg.temp_crit_c {
-            active.insert("temp".into(), ("err", format!("Optical transceiver temperature critical: {t} C")));
-        } else if t >= cfg.temp_warn_c {
-            active.insert("temp".into(), ("warning", format!("Optical transceiver temperature elevated: {t} C")));
+        if t >= inst.temp_crit_c {
+            active.insert("temp".into(), ("err", format!("Optical transceiver temperature critical: {t} C{who}")));
+        } else if t >= inst.temp_warn_c {
+            active.insert("temp".into(), ("warning", format!("Optical transceiver temperature elevated: {t} C{who}")));
         }
     }
     if status.optical.los_status == Some(1) {
         active.insert(
             "los".into(),
-            ("err", "LOS (Loss of Signal) alarm active on the optical transceiver".into()),
+            ("err", format!("LOS (Loss of Signal) alarm active on the optical transceiver{who}")),
         );
     }
 
-    let prev: HashMap<String, String> = fs::read_to_string(DEFAULT_ALERT_STATE_PATH)
+    let prev: HashMap<String, String> = fs::read_to_string(&alert_state_path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
@@ -215,11 +458,11 @@ fn check_and_emit_alerts(status: &StatusPayload, cfg: &Config) {
     }
     let next: HashMap<String, String> = active.into_iter().map(|(k, (_, m))| (k, m)).collect();
     if let Ok(s) = serde_json::to_string(&next) {
-        let _ = fs::write(DEFAULT_ALERT_STATE_PATH, s);
+        let _ = fs::write(&alert_state_path, s);
     }
 }
 
-fn append_history(status: &StatusPayload, path: &str) {
+fn append_history(status: &StatusPayload, path: &str, max_entries: usize, min_interval: i64) {
     if !status.ok {
         return;
     }
@@ -228,9 +471,16 @@ fn append_history(status: &StatusPayload, path: &str) {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
     if let Some(last) = entries.last() {
-        if (status.timestamp - last.timestamp) < HISTORY_MIN_INTERVAL {
+        if (status.timestamp - last.timestamp) < min_interval {
             return;
         }
+    }
+    let mut port_samples = BTreeMap::new();
+    for p in &status.ports {
+        port_samples.insert(
+            p.name.clone(),
+            PortSample { rx_bytes: p.rx_bytes, tx_bytes: p.tx_bytes },
+        );
     }
     entries.push(HistoryEntry {
         timestamp: status.timestamp,
@@ -242,9 +492,10 @@ fn append_history(status: &StatusPayload, path: &str) {
         bias_ma: status.optical.bias_ma,
         cpu_percent: status.device.cpu_percent,
         memory_percent: status.device.memory_percent,
+        ports: port_samples,
     });
-    if entries.len() > MAX_HISTORY_ENTRIES {
-        entries.drain(0..entries.len() - MAX_HISTORY_ENTRIES);
+    if entries.len() > max_entries {
+        entries.drain(0..entries.len() - max_entries);
     }
     if let Some(parent) = Path::new(path).parent() {
         let _ = fs::create_dir_all(parent);
@@ -281,6 +532,53 @@ fn read_history(path: &str) -> serde_json::Value {
     let tx_vals: Vec<f64> = entries.iter().filter_map(|e| e.tx_power_dbm).collect();
     let temp_vals: Vec<f64> = entries.iter().filter_map(|e| e.temperature_c).collect();
 
+    // Throughput rates derived between consecutive samples (aggregate and per
+    // port). Samples without port data (pre-0.7 history) simply contribute none.
+    let mut total_rx_rates: Vec<f64> = Vec::new();
+    let mut total_tx_rates: Vec<f64> = Vec::new();
+    let mut port_rx: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut port_tx: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    for pair in entries.windows(2) {
+        let dt = pair[1].timestamp - pair[0].timestamp;
+        if dt < 1 {
+            continue;
+        }
+        let mut sum_rx = 0u64;
+        let mut sum_tx = 0u64;
+        let mut seen = false;
+        for (name, cur) in &pair[1].ports {
+            if let Some(prev) = pair[0].ports.get(name) {
+                if cur.rx_bytes >= prev.rx_bytes {
+                    let rx_mbps = (cur.rx_bytes - prev.rx_bytes) as f64 * 8.0 / dt as f64 / 1_000_000.0;
+                    let tx_mbps = (cur.tx_bytes.saturating_sub(prev.tx_bytes)) as f64 * 8.0 / dt as f64 / 1_000_000.0;
+                    port_rx.entry(name.clone()).or_default().push(rx_mbps);
+                    port_tx.entry(name.clone()).or_default().push(tx_mbps);
+                    sum_rx += cur.rx_bytes - prev.rx_bytes;
+                    sum_tx += cur.tx_bytes.saturating_sub(prev.tx_bytes);
+                    seen = true;
+                }
+            }
+        }
+        if seen {
+            total_rx_rates.push(sum_rx as f64 * 8.0 / dt as f64 / 1_000_000.0);
+            total_tx_rates.push(sum_tx as f64 * 8.0 / dt as f64 / 1_000_000.0);
+        }
+    }
+    let port_rates: serde_json::Map<String, serde_json::Value> = port_rx
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|name| {
+            let rx = port_rx.get(&name).cloned().unwrap_or_default();
+            let tx = port_tx.get(&name).cloned().unwrap_or_default();
+            (
+                name,
+                serde_json::json!({"rx_mbps": stats(rx), "tx_mbps": stats(tx)}),
+            )
+        })
+        .collect();
+
     serde_json::json!({
         "ok": true,
         "count": entries.len(),
@@ -288,6 +586,11 @@ fn read_history(path: &str) -> serde_json::Value {
             "rx_power_dbm": stats(rx_vals),
             "tx_power_dbm": stats(tx_vals),
             "temperature_c": stats(temp_vals),
+            "throughput_mbps": {
+                "rx": stats(total_rx_rates),
+                "tx": stats(total_tx_rates),
+            },
+            "port_rates": port_rates,
         },
         "entries": entries,
     })
@@ -538,19 +841,53 @@ impl HuaweiClient {
         Ok(self.get("/html/ssmp/common/GetRandToken.asp")?.trim().to_string())
     }
 
+    /// True when the body is the login page (session expired / not authenticated).
+    fn looks_like_login(body: &str) -> bool {
+        let b = body.to_lowercase();
+        b.contains("login.cgi") || b.contains("/asp/getrandcount") || b.contains("locklefttime")
+    }
+
     fn get_any(&mut self, paths: &[&str]) -> Result<String, String> {
         let mut last_err = String::from("No endpoints specified");
         for path in paths {
             match self.get(path) {
-                Ok(body) if !body.is_empty() => return Ok(body),
-                Ok(_) => last_err = format!("Empty response from {path}"),
+                // A login page is a 200 response, so treat it as an auth failure
+                // rather than telemetry; this keeps reused-session scrapes honest.
+                Ok(body) if !body.is_empty() && !Self::looks_like_login(&body) => return Ok(body),
+                Ok(_) => last_err = format!("Empty or unauthenticated response from {path}"),
                 Err(e) => last_err = e,
             }
         }
         Err(last_err)
     }
 
-    fn fetch_status(&mut self, temp_warn: f64, temp_crit: f64) -> Result<StatusPayload, String> {
+    /// Override the modem-reference Rx health with user-configured dBm thresholds
+    /// when they are stricter (Rx power *below* warn/crit is bad).
+    fn apply_rx_thresholds(opt: &mut OpticalInfo, rx_warn_dbm: f64, rx_crit_dbm: f64) {
+        let Some(rx) = opt.rx_power_dbm else {
+            return;
+        };
+        let threshold_status = if rx <= rx_crit_dbm {
+            "crit"
+        } else if rx <= rx_warn_dbm {
+            "warn"
+        } else {
+            return;
+        };
+        let sev = |s: &str| match s {
+            "crit" => 3,
+            "warn" => 2,
+            "ok" => 1,
+            _ => 0,
+        };
+        if sev(threshold_status) > sev(&opt.rx_status) {
+            opt.rx_status = threshold_status.to_string();
+        }
+    }
+
+    fn fetch_status(&mut self, inst: &InstanceConfig) -> Result<StatusPayload, String> {
+        let temp_warn = inst.temp_warn_c;
+        let temp_crit = inst.temp_crit_c;
         let optic_res = self.get_any(&[
             "/html/amp/opticinfo/opticinfo.asp",
             "/html/amp/opticinfo/opticinfo_gpon.asp",
@@ -639,11 +976,34 @@ impl HuaweiClient {
             .map(|h| parse_lan_clients_page(&h))
             .unwrap_or_default();
 
+        // WLAN status (router-mode models only; bridge ONTs simply won't serve
+        // these pages and WifiInfo stays unsupported).
+        let mut wifi = self
+            .get_any(&[
+                "/html/wlan/basicsettings/wlanbasicsettings.asp",
+                "/html/ssmp/wlan/wlanbasicsettings.asp",
+            ])
+            .map(|h| parse_wlan_page(&h))
+            .unwrap_or_default();
+        if wifi.supported {
+            if let Some(n) = self
+                .get("/html/wlan/hostinfo/wlanhostinfo.asp")
+                .ok()
+                .and_then(|h| parse_wlan_hostinfo_page(&h))
+            {
+                wifi.client_count = Some(n);
+            }
+        }
+
+        let mut optical = optical;
+        Self::apply_rx_thresholds(&mut optical, inst.rx_warn_dbm, inst.rx_crit_dbm);
+
         Ok(StatusPayload {
             ok: true,
             timestamp: now_ts(),
             cached: false,
             modem_url: self.base_url.clone(),
+            instance: inst.inst_name().to_string(),
             device,
             optical,
             ports,
@@ -657,19 +1017,33 @@ impl HuaweiClient {
                 wan_connections,
                 lan_clients,
             },
+            wifi,
         })
     }
 
-    fn fetch_logs(&mut self) -> Result<serde_json::Value, String> {
+    fn fetch_logs(&mut self, include_login_entries: bool) -> Result<serde_json::Value, String> {
         let html = self.get_any(&[
             "/html/ssmp/userlog/normallogview.asp",
             "/html/ssmp/userlog/logview.asp",
         ])?;
-        let lines = parse_userlog_page(&html);
+        let all = parse_userlog_page(&html);
+        let (lines, hidden) = if include_login_entries {
+            (all, 0)
+        } else {
+            // Hide the login/logout entries our own periodic scrapes produce.
+            let kept: Vec<String> = all
+                .iter()
+                .filter(|l| !is_login_session_entry(l))
+                .cloned()
+                .collect();
+            let hidden = all.len() - kept.len();
+            (kept, hidden)
+        };
         Ok(serde_json::json!({
             "ok": true,
             "timestamp": now_ts(),
             "count": lines.len(),
+            "hidden_login_entries": hidden,
             "lines": lines,
         }))
     }
@@ -992,10 +1366,12 @@ impl Drop for FileLock {
 fn main() {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let mut config_path = DEFAULT_CONFIG_PATH.to_string();
-    let mut cache_path = DEFAULT_CACHE_PATH.to_string();
+    let mut cache_override: Option<String> = None;
     let mut lock_path = DEFAULT_LOCK_PATH.to_string();
-    let mut history_path = DEFAULT_HISTORY_PATH.to_string();
+    let mut history_override: Option<String> = None;
+    let mut instance_sel = String::new();
     let mut force = false;
+    let mut exit_code_on_unhealthy = false;
     let mut pos: Vec<String> = Vec::new();
 
     let mut i = 0;
@@ -1006,7 +1382,7 @@ fn main() {
                 i += 2;
             }
             "--cache" if i + 1 < raw_args.len() => {
-                cache_path = raw_args[i + 1].clone();
+                cache_override = Some(raw_args[i + 1].clone());
                 i += 2;
             }
             "--lock" if i + 1 < raw_args.len() => {
@@ -1014,11 +1390,19 @@ fn main() {
                 i += 2;
             }
             "--history" if i + 1 < raw_args.len() => {
-                history_path = raw_args[i + 1].clone();
+                history_override = Some(raw_args[i + 1].clone());
+                i += 2;
+            }
+            "--instance" if i + 1 < raw_args.len() => {
+                instance_sel = raw_args[i + 1].clone();
                 i += 2;
             }
             "--force" => {
                 force = true;
+                i += 1;
+            }
+            "--exit-code" => {
+                exit_code_on_unhealthy = true;
                 i += 1;
             }
             other => {
@@ -1031,92 +1415,160 @@ fn main() {
     let cmd = pos.first().map(|s| s.as_str()).unwrap_or("");
     let args = if pos.len() > 1 { &pos[1..] } else { &[] };
 
+    let sel_tag = sanitize_tag(if instance_sel.is_empty() || instance_sel.eq_ignore_ascii_case("modem") {
+        ""
+    } else {
+        &instance_sel
+    });
+    let mut hist_paths = paths_for(&sel_tag);
+    if let Some(h) = &history_override {
+        hist_paths.history = h.clone();
+    }
+
     if cmd == "history" {
-        println!("{}", read_history(&history_path));
+        println!("{}", read_history(&hist_paths.history));
         return;
     }
     if cmd == "clear-history" {
-        let _ = fs::remove_file(&history_path);
+        let _ = fs::remove_file(&hist_paths.history);
         println!("{}", serde_json::json!({"ok": true, "message": "Signal history cleared."}));
         return;
     }
 
     let cfg = load_config(&config_path);
-    if !cfg.enabled && cmd != "test" {
-        if cmd == "metrics" {
-            print!("{}", format_prometheus_metrics(None));
-        } else {
-            println!("{}", serde_json::json!({"ok": false, "error": "Huawei Fibre Modem plugin is disabled in Settings."}));
-        }
-        return;
-    }
-    if cfg.username.is_empty() || cfg.password.is_empty() {
-        if cmd == "metrics" {
-            print!("{}", format_prometheus_metrics(None));
-        } else {
-            println!("{}", serde_json::json!({"ok": false, "error": "Modem credentials are not configured. Set Username and Password in Settings."}));
-        }
-        return;
-    }
+    let insts = cfg.resolve_instances();
 
-    let mut _lock = FileLock::acquire(&lock_path).ok();
-    if _lock.is_none() {
-        // Another scrape is likely in progress; retry briefly instead of
-        // silently racing the modem with concurrent requests.
-        for _ in 0..10 {
-            std::thread::sleep(Duration::from_millis(500));
-            if let Ok(l) = FileLock::acquire(&lock_path) {
-                _lock = Some(l);
-                break;
+    // Prometheus metrics aggregate every enabled modem instance (each labeled
+    // with ont="<instance>").
+    if cmd == "metrics" {
+        let enabled: Vec<&InstanceConfig> = insts.iter().filter(|i| i.enabled).collect();
+        if enabled.is_empty() {
+            print!("{}", format_prometheus_metrics(None, None));
+            return;
+        }
+        let mut out = String::new();
+        for inst in &enabled {
+            let paths = paths_for(&inst.tag());
+            if !force {
+                if let Some(cached) = read_cache(&paths.cache, inst.cache_ttl) {
+                    out.push_str(&format_prometheus_metrics(Some(&cached), Some(inst.inst_name())));
+                    continue;
+                }
+            }
+            let _lock = acquire_lock(&lock_path);
+            let mut client =
+                HuaweiClient::new(&inst.modem_url, &inst.username, &inst.password, inst.timeout, inst.verify_ssl);
+            match scrape_instance(&mut client, inst, &cfg, &paths) {
+                Ok(st) => out.push_str(&format_prometheus_metrics(Some(&st), Some(inst.inst_name()))),
+                Err(_) => out.push_str(&format_prometheus_metrics(None, Some(inst.inst_name()))),
             }
         }
-        if _lock.is_none() {
-            emit_syslog("warning", "Could not acquire lock; proceeding without one, concurrent modem scrapes possible.");
-        }
+        let _ = std::io::stdout().write_all(out.as_bytes());
+        return;
     }
 
-    if matches!(cmd, "status" | "metrics" | "health") && !force {
-        if let Some(cached) = read_cache(&cache_path, cfg.cache_ttl) {
-            match cmd {
-                "metrics" => print!("{}", format_prometheus_metrics(Some(&cached))),
-                "health" => println!("{}", build_health_summary(&cached)),
-                _ => println!("{}", serde_json::to_string(&cached).unwrap()),
+    // Everything else targets one modem instance (primary by default).
+    let inst = if instance_sel.is_empty() {
+        match insts.iter().find(|i| i.enabled).or_else(|| insts.first()) {
+            Some(i) => i.clone(),
+            None => {
+                println!("{}", serde_json::json!({"ok": false, "error": "No modem instances configured."}));
+                return;
+            }
+        }
+    } else {
+        match insts.iter().find(|i| i.inst_name().eq_ignore_ascii_case(&instance_sel)) {
+            Some(i) => i.clone(),
+            None => {
+                println!(
+                    "{}",
+                    serde_json::json!({"ok": false, "error": format!("Unknown modem instance: {instance_sel}")})
+                );
+                return;
+            }
+        }
+    };
+    if !inst.enabled && cmd != "test" {
+        println!("{}", serde_json::json!({"ok": false, "error": "Huawei Fibre Modem plugin is disabled in Settings."}));
+        return;
+    }
+    if (inst.username.is_empty() || inst.password.is_empty()) && cmd != "test" {
+        println!(
+            "{}",
+            serde_json::json!({"ok": false, "error": "Modem credentials are not configured. Set Username and Password in Settings."})
+        );
+        return;
+    }
+
+    let mut paths = paths_for(&inst.tag());
+    if let Some(h) = &history_override {
+        paths.history = h.clone();
+    }
+    let cache_path = cache_override.unwrap_or_else(|| paths.cache.clone());
+    paths.cache = cache_path.clone();
+
+    if matches!(cmd, "status" | "health") && !force {
+        if let Some(cached) = read_cache(&paths.cache, inst.cache_ttl) {
+            if cmd == "health" {
+                let summary = build_health_summary(&cached);
+                let healthy = summary["healthy"].as_bool().unwrap_or(false);
+                println!("{summary}");
+                if exit_code_on_unhealthy && !healthy {
+                    std::process::exit(1);
+                }
+            } else {
+                println!("{}", serde_json::to_string(&cached).unwrap());
             }
             return;
         }
     }
 
-    let mut client = HuaweiClient::new(&cfg.modem_url, &cfg.username, &cfg.password, cfg.timeout, cfg.verify_ssl);
+    // Polling commands go through the session-reusing scrape path and never
+    // log out, so the ONT session stays warm for the next poll.
+    if matches!(cmd, "status" | "health") {
+        let _lock = acquire_lock(&lock_path);
+        let mut client =
+            HuaweiClient::new(&inst.modem_url, &inst.username, &inst.password, inst.timeout, inst.verify_ssl);
+        let t0 = Instant::now();
+        match scrape_instance(&mut client, &inst, &cfg, &paths) {
+            Ok(st) => {
+                if cmd == "health" {
+                    let mut summary = build_health_summary(&st);
+                    summary["latency_ms"] = serde_json::json!(t0.elapsed().as_millis() as u64);
+                    let healthy = summary["healthy"].as_bool().unwrap_or(false);
+                    println!("{summary}");
+                    if exit_code_on_unhealthy && !healthy {
+                        std::process::exit(1);
+                    }
+                } else {
+                    println!("{}", serde_json::to_string(&st).unwrap());
+                }
+            }
+            Err(err) => {
+                if cmd == "health" {
+                    println!("{}", serde_json::json!({"ok": false, "healthy": false, "issues": [err]}));
+                    if exit_code_on_unhealthy {
+                        std::process::exit(1);
+                    }
+                } else {
+                    println!("{}", serde_json::json!({"ok": false, "error": err, "timestamp": now_ts()}));
+                }
+            }
+        }
+        return;
+    }
+
+    let _lock = acquire_lock(&lock_path);
+    let mut client = HuaweiClient::new(&inst.modem_url, &inst.username, &inst.password, inst.timeout, inst.verify_ssl);
     let t0 = Instant::now();
 
     let run = (|| -> Result<String, String> {
         client.login()?;
         match cmd {
-            "status" => {
-                let st = client.fetch_status(cfg.temp_warn_c, cfg.temp_crit_c)?;
-                write_cache(&cache_path, &st);
-                append_history(&st, &history_path);
-                check_and_emit_alerts(&st, &cfg);
-                Ok(serde_json::to_string(&st).unwrap())
-            }
-            "metrics" => {
-                let st = client.fetch_status(cfg.temp_warn_c, cfg.temp_crit_c)?;
-                write_cache(&cache_path, &st);
-                append_history(&st, &history_path);
-                check_and_emit_alerts(&st, &cfg);
-                Ok(format_prometheus_metrics(Some(&st)))
-            }
-            "health" => {
-                let st = client.fetch_status(cfg.temp_warn_c, cfg.temp_crit_c)?;
-                write_cache(&cache_path, &st);
-                append_history(&st, &history_path);
-                check_and_emit_alerts(&st, &cfg);
-                Ok(build_health_summary(&st).to_string())
-            }
             "test" => {
-                let st = client.fetch_status(cfg.temp_warn_c, cfg.temp_crit_c)?;
+                let st = client.fetch_status(&inst)?;
                 write_cache(&cache_path, &st);
-                append_history(&st, &history_path);
+                append_history(&st, &paths.history, cfg.history_max_entries, cfg.history_min_interval);
                 Ok(serde_json::json!({
                     "ok": true,
                     "latency_ms": t0.elapsed().as_millis() as u64,
@@ -1128,7 +1580,10 @@ fn main() {
                 })
                 .to_string())
             }
-            "logs" => Ok(client.fetch_logs()?.to_string()),
+            "logs" => {
+                let raw = args.iter().any(|a| a == "raw");
+                Ok(client.fetch_logs(raw)?.to_string())
+            }
             "led" => {
                 let state = args.first().map(|s| s.as_str()).unwrap_or("");
                 let res = client.set_led(state)?;
@@ -1214,21 +1669,71 @@ fn main() {
     client.logout();
 
     match run {
-        Ok(out) => {
-            if cmd == "metrics" {
-                let _ = std::io::stdout().write_all(out.as_bytes());
-            } else {
-                println!("{out}");
-            }
-        }
+        Ok(out) => println!("{out}"),
         Err(err) => {
-            if cmd == "metrics" {
-                print!("{}", format_prometheus_metrics(None));
-            } else if cmd == "health" {
-                println!("{}", serde_json::json!({"ok": false, "healthy": false, "issues": [err]}));
-            } else {
-                println!("{}", serde_json::json!({"ok": false, "error": err, "timestamp": now_ts()}));
-            }
+            println!("{}", serde_json::json!({"ok": false, "error": err, "timestamp": now_ts()}));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_history_throughput_rates() {
+        let mut e0 = HistoryEntry {
+            timestamp: 1000,
+            pon_state: "O5".into(),
+            rx_power_dbm: Some(-18.0),
+            tx_power_dbm: Some(2.0),
+            temperature_c: Some(41.0),
+            voltage_v: Some(3.3),
+            bias_ma: Some(20.0),
+            cpu_percent: Some(3),
+            memory_percent: Some(45),
+            ports: BTreeMap::new(),
+        };
+        e0.ports.insert("LAN1".into(), PortSample { rx_bytes: 0, tx_bytes: 0 });
+        let mut e1 = e0.clone();
+        e1.timestamp = 1060; // 60s later
+        e1.ports.insert(
+            "LAN1".into(),
+            PortSample { rx_bytes: 750_000, tx_bytes: 150_000 }, // deltas -> 0.1 Mbps rx / 0.02 Mbps tx
+        );
+        let dir = std::env::temp_dir().join("hfm_hist_test");
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("history.json");
+        let _ = fs::write(&path, serde_json::to_string(&vec![e0, e1]).unwrap());
+
+        let out = read_history(path.to_str().unwrap());
+        assert_eq!(out["count"], 2);
+        let rx = out["summary"]["throughput_mbps"]["rx"]["avg"].as_f64().unwrap();
+        let tx = out["summary"]["throughput_mbps"]["tx"]["avg"].as_f64().unwrap();
+        assert!((rx - 0.1).abs() < 0.001, "rx rate {rx}");
+        assert!((tx - 0.02).abs() < 0.001, "tx rate {tx}");
+        let pr = out["summary"]["port_rates"]["LAN1"]["rx_mbps"]["avg"].as_f64().unwrap();
+        assert!((pr - 0.1).abs() < 0.001);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_rx_threshold_override() {
+        let mut opt = OpticalInfo {
+            rx_power_dbm: Some(-29.5),
+            rx_status: "ok".into(),
+            ..Default::default()
+        };
+        HuaweiClient::apply_rx_thresholds(&mut opt, -25.0, -28.0);
+        assert_eq!(opt.rx_status, "crit");
+
+        let mut opt2 = OpticalInfo { rx_power_dbm: Some(-26.0), rx_status: "ok".into(), ..Default::default() };
+        HuaweiClient::apply_rx_thresholds(&mut opt2, -25.0, -28.0);
+        assert_eq!(opt2.rx_status, "warn");
+
+        // Modem-ref severity wins if already worse.
+        let mut opt3 = OpticalInfo { rx_power_dbm: Some(-26.0), rx_status: "crit".into(), ..Default::default() };
+        HuaweiClient::apply_rx_thresholds(&mut opt3, -25.0, -28.0);
+        assert_eq!(opt3.rx_status, "crit");
     }
 }
