@@ -229,6 +229,18 @@ $(document).ready(function() {
         }
     });
 
+    let logsAutoRefreshTimer = null;
+    $('#logs_auto_refresh_select').change(function() {
+        if (logsAutoRefreshTimer) {
+            clearInterval(logsAutoRefreshTimer);
+            logsAutoRefreshTimer = null;
+        }
+        const secs = parseInt($(this).val(), 10);
+        if (secs > 0) {
+            logsAutoRefreshTimer = setInterval(function() { loadLogs(); }, secs * 1000);
+        }
+    });
+
     $('#btn_refresh').click(function() { loadStatus(true); });
     $('#btn_load_logs').click(function() { loadLogs(); });
     $('#btn_load_history').click(function() { loadHistory(); });
@@ -274,6 +286,7 @@ $(document).ready(function() {
 
     $(window).on('beforeunload', function() {
         if (autoRefreshTimer) clearInterval(autoRefreshTimer);
+        if (logsAutoRefreshTimer) clearInterval(logsAutoRefreshTimer);
     });
 
     function hhmmToMinutes(val) {
@@ -680,6 +693,12 @@ $(document).ready(function() {
     <div id="tab_logs" class="tab-pane fade" style="padding: 15px;">
         <div class="form-inline" style="margin-bottom: 10px;">
             <input type="text" id="log_filter" class="form-control input-sm" placeholder="{{ lang._('Filter log lines...') }}" style="width: 280px;"/>
+            <select id="logs_auto_refresh_select" class="form-control input-sm" title="{{ lang._('Auto-refresh ONT logs') }}">
+                <option value="0">{{ lang._('Auto: Off') }}</option>
+                <option value="15">{{ lang._('Auto: 15s') }}</option>
+                <option value="30">{{ lang._('Auto: 30s') }}</option>
+                <option value="60">{{ lang._('Auto: 60s') }}</option>
+            </select>
             <button id="btn_load_logs" class="btn btn-primary btn-sm" type="button">
                 <i class="fa fa-refresh"></i> {{ lang._('Reload Logs') }}
             </button>
