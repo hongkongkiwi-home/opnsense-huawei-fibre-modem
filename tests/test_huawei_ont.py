@@ -216,6 +216,39 @@ class HuaweiOntParserTests(unittest.TestCase):
         self.assertFalse(unhealthy["healthy"])
         self.assertEqual(len(unhealthy["issues"]), 2)
 
+    def test_provisioning_and_diagnostics_parsers(self):
+        auth = huawei_ont.parse_ont_auth_page(
+            'var ontPonMode = "gpon"; var IsSupportLoid = "0"; var LoidEnable = "0"; '
+            'new stDevInfo("InternetGatewayDevice.DeviceInfo","4857544300000001","15","","","3830343937373531")'
+        )
+        self.assertEqual(auth["gpon_sn"], "4857544300000001")
+        self.assertTrue(auth["ploam_password_set"])
+        self.assertTrue(auth["ploam_password_masked"].startswith("****"))
+        self.assertTrue(auth["ploam_password_masked"].endswith("31"))
+
+        lan = huawei_ont.parse_lan_dhcp_page(
+            r'new stLanHostInfo("InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.IPInterface.1","1","192\x2e168\x2e100\x2e1","255\x2e255\x2e255\x2e0","0")'
+        )
+        self.assertEqual(lan["interfaces"][0]["ip_address"], "192.168.100.1")
+
+        mf = huawei_ont.parse_mac_filter_page("var enableFilter = '0'; var Mode = '0';")
+        self.assertFalse(mf["enabled"])
+        self.assertEqual(mf["mode"], "Blacklist")
+
+        diag = huawei_ont.parse_self_test_page(
+            'new SelfTestResultClass("InternetGatewayDevice.X_HW_DEBUG.AMP.GetSelfTest","OK","NoCheck","NoCheck","OK","OK","OK","OK","OK","OK","NoCheck","NoCheck","NoCheck","NoCheck")'
+        )
+        self.assertTrue(diag["ok"])
+        self.assertTrue(diag["all_passed"])
+        self.assertEqual(diag["checks"]["optical_module"], "OK")
+
+        ping = huawei_ont.parse_ping_result_page(
+            'new PingResultClass("InternetGatewayDevice.IPPingDiagnostics","Complete","","1.1.1.1","4","4000","56","0","0","4","3","2","5")'
+        )
+        self.assertEqual(ping["state"], "Complete")
+        self.assertEqual(ping["success_count"], 4)
+        self.assertEqual(ping["avg_ms"], 3)
+
     def test_prometheus_metrics(self):
         status = {
             "ok": True,

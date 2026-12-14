@@ -102,7 +102,13 @@ All endpoints require standard OPNsense API authentication and the
 | `POST` | `/api/huaweifibremodem/service/clearHistory` | Clear recorded signal history |
 | `POST` | `/api/huaweifibremodem/service/test` | Verify login and return summary + latency |
 | `GET` | `/api/huaweifibremodem/service/logs` | Fetch ONT user logs |
-| `POST` | `/api/huaweifibremodem/service/led` | Toggle ONT LEDs (`{"state": "on" \| "off"}`) |
+| `POST` | `/api/huaweifibremodem/service/led` | Set ONT LED mode (`{"state": "on" \| "off" \| "schedule"}`) |
+| `POST` | `/api/huaweifibremodem/service/ledScheduleAdd` | Add LED-off time window (`start_time`, `end_time`) |
+| `POST` | `/api/huaweifibremodem/service/ledScheduleDel` | Remove an LED-off schedule rule |
+| `GET` | `/api/huaweifibremodem/service/diagnose` | Run Huawei one-click ONT self-diagnosis |
+| `POST` | `/api/huaweifibremodem/service/ping` | Run ping diagnostic directly from the ONT |
+| `GET` | `/api/huaweifibremodem/service/backupConfig` | Download ONT configuration backup (`hw_ctree.xml`) |
+| `POST` | `/api/huaweifibremodem/service/changePassword` | Rotate ONT web password & OPNsense stored credential |
 | `POST` | `/api/huaweifibremodem/service/autoReboot` | Update ONT scheduled auto-reboot policy |
 | `POST` | `/api/huaweifibremodem/service/saveConfig` | Persist ONT configuration to flash (`DBSave`) |
 | `POST` | `/api/huaweifibremodem/service/reboot` | Reboot the ONT |

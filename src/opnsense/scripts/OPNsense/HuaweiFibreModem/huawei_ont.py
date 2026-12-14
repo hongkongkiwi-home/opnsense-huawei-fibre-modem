@@ -377,10 +377,136 @@ def parse_led_page(html: str) -> Dict[str, Any]:
     m = re.search(r"var\s+EnableLedSwitch\s*=\s*['\"](\d+)['\"]", html)
     mode = int(m.group(1)) if m else None
     mode_map = {0: "enabled", 1: "disabled", 2: "scheduled"}
+    schedules: List[Dict[str, str]] = []
+    for sm in re.finditer(r"new\s+stLedOffConfig\(([^\)]+)\)|new\s+stLedInfo\(([^\)]+)\)", html):
+        raw = sm.group(1) or sm.group(2)
+        args = parse_js_args(raw)
+        if len(args) >= 3 and args[0]:
+            schedules.append({"domain": args[0], "start_time": args[1], "end_time": args[2]})
     return {
         "switch_mode": mode,
         "mode_text": mode_map.get(mode, "unknown") if mode is not None else "unknown",
         "enabled": mode == 0 if mode is not None else None,
+        "schedules": schedules,
+    }
+
+
+def mask_secret(val: str) -> str:
+    if not val:
+        return ""
+    if len(val) <= 4:
+        return "*" * len(val)
+    return "*" * (len(val) - 2) + val[-2:]
+
+
+def parse_ont_auth_page(html: str) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "pon_mode": "",
+        "gpon_sn": "",
+        "loid_supported": False,
+        "loid_enabled": False,
+        "loid": "",
+        "ploam_password_set": False,
+        "ploam_password_masked": "",
+    }
+    m = re.search(r"var\s+ontPonMode\s*=\s*['\"]([^'\"]+)['\"]", html)
+    if m:
+        out["pon_mode"] = m.group(1).upper()
+    m = re.search(r"var\s+IsSupportLoid\s*=\s*['\"](\d+)['\"]", html)
+    if m:
+        out["loid_supported"] = m.group(1) == "1"
+    m = re.search(r"var\s+LoidEnable\s*=\s*['\"](\d+)['\"]", html)
+    if m:
+        out["loid_enabled"] = m.group(1) == "1"
+    m = re.search(r"new\s+stDevInfo\(([^\)]+)\)", html)
+    if m:
+        args = parse_js_args(m.group(1))
+        if len(args) >= 2:
+            out["gpon_sn"] = args[1]
+        if len(args) >= 4 and args[3]:
+            out["loid"] = mask_secret(args[3])
+        if len(args) >= 6 and args[5]:
+            out["ploam_password_set"] = True
+            out["ploam_password_masked"] = mask_secret(args[5])
+    return out
+
+
+def parse_lan_dhcp_page(html: str) -> Dict[str, Any]:
+    interfaces: List[Dict[str, Any]] = []
+    for m in re.finditer(r"new\s+stLanHostInfo\(([^\)]+)\)", html):
+        args = parse_js_args(m.group(1))
+        if len(args) >= 4 and args[0]:
+            interfaces.append({
+                "domain": args[0],
+                "enabled": args[1] == "1",
+                "ip_address": args[2],
+                "subnet_mask": args[3],
+            })
+    return {"interfaces": interfaces}
+
+
+def parse_mac_filter_page(html: str) -> Dict[str, Any]:
+    en_m = re.search(r"var\s+enableFilter\s*=\s*['\"](\d+)['\"]", html)
+    mode_m = re.search(r"var\s+Mode\s*=\s*['\"](\d+)['\"]", html)
+    rules: List[Dict[str, str]] = []
+    for m in re.finditer(r"new\s+stMacFilter\(([^\)]+)\)", html):
+        args = parse_js_args(m.group(1))
+        if len(args) >= 2 and args[0]:
+            rules.append({"domain": args[0], "mac": args[1]})
+    mode_val = mode_m.group(1) if mode_m else "0"
+    return {
+        "enabled": (en_m.group(1) == "1") if en_m else False,
+        "mode": "Whitelist" if mode_val == "1" else "Blacklist",
+        "rules": rules,
+    }
+
+
+def parse_self_test_page(html: str) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"ok": False, "checks": {}}
+    m = re.search(r"new\s+SelfTestResultClass\(([^\)]+)\)", html)
+    if not m:
+        return out
+    args = parse_js_args(m.group(1))
+    fields = [
+        ("chipset", 1),
+        ("wifi", 2),
+        ("ext_switch", 3),
+        ("voice_codec", 4),
+        ("optical_module", 5),
+        ("lan1", 6),
+        ("lan2", 7),
+        ("lan3", 8),
+        ("lan4", 9),
+    ]
+    checks: Dict[str, str] = {}
+    for name, idx in fields:
+        if len(args) > idx and args[idx] and args[idx] != "NoCheck":
+            checks[name] = args[idx]
+    out["ok"] = True
+    out["checks"] = checks
+    out["all_passed"] = all(v.upper() == "OK" for v in checks.values()) if checks else False
+    return out
+
+
+def parse_ping_result_page(html: str) -> Dict[str, Any]:
+    m = re.search(r"new\s+PingResultClass\(([^\)]+)\)", html)
+    if not m:
+        return {"state": "Unknown"}
+    args = parse_js_args(m.group(1))
+    if len(args) < 13:
+        return {"state": "Unknown"}
+    return {
+        "state": args[1],
+        "interface": args[2],
+        "host": args[3],
+        "repetitions": to_int(args[4]) or 0,
+        "timeout_ms": to_int(args[5]) or 0,
+        "block_size": to_int(args[6]) or 56,
+        "failure_count": to_int(args[8]) or 0,
+        "success_count": to_int(args[9]) or 0,
+        "avg_ms": to_int(args[10]) or 0,
+        "min_ms": to_int(args[11]) or 0,
+        "max_ms": to_int(args[12]) or 0,
     }
 
 
@@ -691,10 +817,14 @@ class HuaweiONTClient:
         finally:
             self._logged_in = False
 
-    def _get_page_token(self, html: str) -> str:
-        m = re.search(r'id=["\']onttoken["\'][^>]*value=["\']([^"\']+)["\']', html)
+    def _get_page_token(self, html: str, token_id: str = "onttoken") -> str:
+        m = re.search(
+            rf'(?:id|name)=["\']{re.escape(token_id)}["\'][^>]*value=["\']([^"\']+)["\']|'
+            rf'value=["\']([^"\']+)["\'][^>]*(?:id|name)=["\']{re.escape(token_id)}["\']',
+            html,
+        )
         if m:
-            return m.group(1)
+            return m.group(1) or m.group(2)
         return self._request("/html/ssmp/common/GetRandToken.asp").strip()
 
     def fetch_status(self, temp_warn_c: float = 60.0, temp_crit_c: float = 70.0) -> Dict[str, Any]:
@@ -713,6 +843,20 @@ class HuaweiONTClient:
         except Exception:
             auto_reboot = {"supported": False}
 
+        provisioning: Dict[str, Any] = {}
+        try:
+            provisioning["ont_auth"] = parse_ont_auth_page(self._request("/html/amp/ontauth/passwordcommon.asp"))
+        except Exception:
+            provisioning["ont_auth"] = {}
+        try:
+            provisioning["lan_dhcp"] = parse_lan_dhcp_page(self._request("/html/bbsp/dhcp/dhcp.asp"))
+        except Exception:
+            provisioning["lan_dhcp"] = {"interfaces": []}
+        try:
+            provisioning["mac_filter"] = parse_mac_filter_page(self._request("/html/bbsp/macfilter/macfilter.asp"))
+        except Exception:
+            provisioning["mac_filter"] = {"enabled": False, "mode": "Blacklist", "rules": []}
+
         optical = parse_optic_page(optic_html)
         optical["temp_warn_c"] = temp_warn_c
         optical["temp_crit_c"] = temp_crit_c
@@ -728,6 +872,7 @@ class HuaweiONTClient:
             "ports": parse_eth_page(eth_html),
             "led": led,
             "auto_reboot": auto_reboot,
+            "provisioning": provisioning,
         }
 
     def fetch_logs(self) -> Dict[str, Any]:
@@ -740,15 +885,115 @@ class HuaweiONTClient:
             "lines": lines,
         }
 
-    def set_led(self, enable: bool) -> Dict[str, Any]:
+    def set_led(self, mode: str) -> Dict[str, Any]:
+        mode_map = {"on": "0", "off": "1", "schedule": "2"}
+        if mode not in mode_map:
+            raise ValueError("Expected 'on', 'off', or 'schedule'.")
         html = self._request("/html/ssmp/ledcfg/ledcfg.asp")
         tok = self._get_page_token(html)
-        val = "0" if enable else "1"
         self._request(
             "/html/ssmp/ledcfg/set.cgi?x=InternetGatewayDevice.X_HW_SSMPPDT.Deviceinfo&RequestFile=html/ssmp/ledcfg/ledcfg.asp",
-            data={"x.X_HW_LedSwitch": val, "x.X_HW_Token": tok},
+            data={"x.X_HW_LedSwitch": mode_map[mode], "x.X_HW_Token": tok},
         )
-        return {"ok": True, "led_enabled": enable}
+        return {"ok": True, "led_mode": mode, "led_enabled": mode == "on"}
+
+    def add_led_schedule(self, start_time: str, end_time: str) -> Dict[str, Any]:
+        if not re.match(r"^\d{2}:\d{2}$", start_time) or not re.match(r"^\d{2}:\d{2}$", end_time):
+            raise ValueError("Start and end times must be HH:MM.")
+        html = self._request("/html/ssmp/ledcfg/ledcfg.asp")
+        tok = self._get_page_token(html)
+        self._request(
+            "/html/ssmp/ledcfg/add.cgi?x=InternetGatewayDevice.X_HW_SSMPPDT.Deviceinfo.X_HW_LedOffTime&RequestFile=html/ssmp/ledcfg/ledcfg.asp",
+            data={"x.StartTime": start_time, "x.EndTime": end_time, "x.X_HW_Token": tok},
+        )
+        return {"ok": True, "start_time": start_time, "end_time": end_time}
+
+    def del_led_schedule(self, domain: str) -> Dict[str, Any]:
+        if not re.match(r"^InternetGatewayDevice\.X_HW_SSMPPDT\.Deviceinfo\.X_HW_LedOffTime\.\d+$", domain):
+            raise ValueError("Invalid LED schedule domain.")
+        html = self._request("/html/ssmp/ledcfg/ledcfg.asp")
+        tok = self._get_page_token(html)
+        self._request(
+            "/html/ssmp/ledcfg/del.cgi?RequestFile=html/ssmp/ledcfg/ledcfg.asp",
+            data={domain: "", "x.X_HW_Token": tok},
+        )
+        return {"ok": True, "deleted": domain}
+
+    def run_self_diagnosis(self) -> Dict[str, Any]:
+        html = self._request("/html/bbsp/maintenance/getEquipTestResultsmart.asp")
+        return parse_self_test_page(html)
+
+    def run_ping(self, host: str, count: int = 4) -> Dict[str, Any]:
+        if not re.match(r"^[a-zA-Z0-9._:\-]{1,128}$", host):
+            raise ValueError("Invalid host or IP address.")
+        reps = max(1, min(int(count), 10))
+        html = self._request("/html/bbsp/maintenance/diagnosecommon.asp")
+        tok = self._get_page_token(html)
+        self._request(
+            "/html/bbsp/maintenance/complex.cgi?x=InternetGatewayDevice.IPPingDiagnostics&RequestFile=html/bbsp/maintenance/diagnosecommon.asp",
+            data={
+                "x.Host": host,
+                "x.DiagnosticsState": "Requested",
+                "x.NumberOfRepetitions": str(reps),
+                "x.DataBlockSize": "56",
+                "x.Timeout": "4000",
+                "x.X_HW_Token": tok,
+            },
+        )
+        result: Dict[str, Any] = {"state": "Requested", "host": host}
+        for _ in range(15):
+            time.sleep(1)
+            poll_html = self._request("/html/bbsp/maintenance/diagnosecommon.asp")
+            result = parse_ping_result_page(poll_html)
+            if result.get("state") not in ("Requested", "None", ""):
+                break
+        return {"ok": True, "ping": result}
+
+    def download_config_backup(self) -> Dict[str, Any]:
+        html = self._request("/html/ssmp/cfgfile/cfgfileroot.asp")
+        tok = self._get_page_token(html, "onttokenBackup")
+        url = f"{self.base_url}/html/ssmp/cfgfile/cfgfiledown.cgi?&RequestFile=html/ssmp/cfgfile/cfgfileroot.asp"
+        req = urllib.request.Request(
+            url,
+            data=urllib.parse.urlencode({"x.X_HW_Token": tok}).encode("utf-8"),
+            method="POST",
+        )
+        req.add_header("User-Agent", "OPNsense-HuaweiFibreModem/0.4")
+        req.add_header("Referer", f"{self.base_url}/html/ssmp/cfgfile/cfgfileroot.asp")
+        try:
+            with self.opener.open(req, timeout=max(self.timeout, 12)) as resp:
+                raw = resp.read()
+        except Exception as exc:
+            raise RuntimeError(
+                f"ONT did not return a config backup (some ISP firmwares restrict cfgfiledown.cgi for this account): {exc}"
+            )
+        if not raw or b"<html" in raw[:200].lower():
+            raise RuntimeError("ONT did not return a configuration backup file.")
+        return {
+            "ok": True,
+            "filename": "hw_ctree.xml",
+            "size": len(raw),
+            "content_b64": base64.b64encode(raw).decode("ascii"),
+        }
+
+    def change_password(self, new_password: str) -> Dict[str, Any]:
+        if not new_password or len(new_password) < 4:
+            raise ValueError("New password must be at least 4 characters.")
+        html = self._request("/html/ssmp/accoutcfg/account.asp")
+        tok = self._get_page_token(html)
+        idx_m = re.search(r"X_HW_WebUserInfo\.(\d+)", html)
+        user_idx = idx_m.group(1) if idx_m else "1"
+        resp = self._request(
+            f"/html/ssmp/accoutcfg/setajax.cgi?x=InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.{user_idx}&RequestFile=html/ssmp/accoutcfg/account.asp",
+            data={
+                "x.OldPassword": self.password,
+                "x.Password": new_password,
+                "x.X_HW_Token": tok,
+            },
+        )
+        if '"result":0' not in resp.replace(" ", "") and "result:0" not in resp.replace(" ", "") and "error" in resp.lower():
+            raise RuntimeError(f"ONT rejected password change: {resp[:160]}")
+        return {"ok": True, "message": "ONT web password updated."}
 
     def save_config(self) -> Dict[str, Any]:
         html = self._request("/html/ssmp/cfgfile/cfgfileroot.asp")
@@ -911,7 +1156,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Huawei ONT client for OPNsense")
     parser.add_argument(
         "command",
-        choices=["status", "health", "test", "logs", "led", "save-config", "set-autoreboot", "reboot", "metrics", "history", "clear-history"],
+        choices=[
+            "status", "health", "test", "logs", "led",
+            "led-schedule-add", "led-schedule-del",
+            "diagnose", "ping", "backup-config", "change-password",
+            "save-config", "set-autoreboot", "reboot",
+            "metrics", "history", "clear-history",
+        ],
     )
     parser.add_argument("args", nargs="*", help="Optional positional arguments")
     parser.add_argument("--config", default=DEFAULT_CONFIG_PATH)
@@ -988,9 +1239,49 @@ def main() -> int:
                 return client.fetch_logs()
             if args.command == "led":
                 state = args.args[0] if args.args else ""
-                if state not in ("on", "off"):
-                    return {"ok": False, "error": "Expected 'on' or 'off' for led command."}
-                res = client.set_led(state == "on")
+                if state not in ("on", "off", "schedule"):
+                    return {"ok": False, "error": "Expected 'on', 'off', or 'schedule' for led command."}
+                res = client.set_led(state)
+                if os.path.exists(args.cache):
+                    os.unlink(args.cache)
+                return res
+            if args.command == "led-schedule-add":
+                if len(args.args) < 2:
+                    return {"ok": False, "error": "Expected: <HH:MM> <HH:MM>"}
+                res = client.add_led_schedule(args.args[0], args.args[1])
+                if os.path.exists(args.cache):
+                    os.unlink(args.cache)
+                return res
+            if args.command == "led-schedule-del":
+                if not args.args:
+                    return {"ok": False, "error": "Expected LED schedule domain."}
+                res = client.del_led_schedule(args.args[0])
+                if os.path.exists(args.cache):
+                    os.unlink(args.cache)
+                return res
+            if args.command == "diagnose":
+                return client.run_self_diagnosis()
+            if args.command == "ping":
+                if not args.args:
+                    return {"ok": False, "error": "Expected target host/IP."}
+                cnt = int(args.args[1]) if len(args.args) > 1 else 4
+                return client.run_ping(args.args[0], cnt)
+            if args.command == "backup-config":
+                return client.download_config_backup()
+            if args.command == "change-password":
+                pw_file = "/var/run/huawei_fibre_modem_pw.tmp"
+                if os.path.exists(pw_file):
+                    try:
+                        with open(pw_file, "r", encoding="utf-8") as fh:
+                            new_pw = fh.read().strip()
+                    finally:
+                        try:
+                            os.unlink(pw_file)
+                        except OSError:
+                            pass
+                else:
+                    new_pw = sys.stdin.read().strip()
+                res = client.change_password(new_pw)
                 if os.path.exists(args.cache):
                     os.unlink(args.cache)
                 return res

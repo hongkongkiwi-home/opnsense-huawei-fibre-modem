@@ -128,6 +128,34 @@ $(document).ready(function() {
             $('#ar_traffic').prop('checked', !!ar.enable_traffic);
             $('#autoreboot_panel').show();
         }
+
+        const ledSchedules = (led && led.schedules) ? led.schedules : [];
+        if (ledSchedules.length === 0) {
+            $('#led_sched_table tbody').html('<tr><td colspan="3" class="text-muted">{{ lang._("No LED-off schedules configured.") }}</td></tr>');
+        } else {
+            $('#led_sched_table tbody').html(ledSchedules.map(s =>
+                '<tr><td>' + escapeHtml(s.start_time) + '</td><td>' + escapeHtml(s.end_time) + '</td>' +
+                '<td><button class="btn btn-xs btn-danger btn-del-led-sched" data-domain="' + escapeHtml(s.domain) + '" type="button"><i class="fa fa-trash"></i></button></td></tr>'
+            ).join(''));
+        }
+
+        const prov = data.provisioning || {};
+        const oa = prov.ont_auth || {};
+        $('#prov_auth_table tbody').html([
+            ['{{ lang._("PON Mode") }}', escapeHtml(oa.pon_mode || '-')],
+            ['{{ lang._("GPON / ONT Serial") }}', '<code>' + escapeHtml(oa.gpon_sn || '-') + '</code>'],
+            ['{{ lang._("PLOAM Password") }}', oa.ploam_password_set ? '<code>' + escapeHtml(oa.ploam_password_masked) + '</code> <span class="label label-info">Configured (Read-Only)</span>' : '<span class="text-muted">Not set</span>'],
+            ['{{ lang._("LOID Auth") }}', oa.loid_enabled ? 'Enabled (' + escapeHtml(oa.loid || '-') + ')' : 'Disabled']
+        ].map(r => '<tr><td style="width:40%"><b>' + r[0] + '</b></td><td>' + r[1] + '</td></tr>').join(''));
+
+        const lanIfs = (prov.lan_dhcp && prov.lan_dhcp.interfaces) ? prov.lan_dhcp.interfaces : [];
+        $('#prov_lan_table tbody').html(lanIfs.length
+            ? lanIfs.map(i => '<tr><td>' + escapeHtml(i.ip_address) + '</td><td>' + escapeHtml(i.subnet_mask) + '</td><td>' + (i.enabled ? '<span class="label label-success">Enabled</span>' : '<span class="label label-default">Disabled</span>') + '</td></tr>').join('')
+            : '<tr><td colspan="3" class="text-muted">-</td></tr>');
+
+        const mf = prov.mac_filter || {};
+        const mfRules = mf.rules || [];
+        $('#prov_mac_summary').html((mf.enabled ? '<span class="label label-warning">Enabled</span>' : '<span class="label label-default">Disabled</span>') + ' &nbsp; Mode: <b>' + escapeHtml(mf.mode || 'Blacklist') + '</b> &nbsp; Rules: <b>' + mfRules.length + '</b>');
     }
 
     function loadStatus(force) {
@@ -281,6 +309,97 @@ $(document).ready(function() {
         });
     });
 
+    $('#btn_add_led_sched').click(function() {
+        const start_time = $('#led_sched_start').val();
+        const end_time = $('#led_sched_end').val();
+        ajaxCall('/api/huaweifibremodem/service/ledScheduleAdd', {start_time: start_time, end_time: end_time}, function(data) {
+            if (data && data.ok) {
+                $('#controls_msg').removeClass('alert-danger').addClass('alert-success').text('{{ lang._("LED-off schedule added.") }}').show();
+                loadStatus(true);
+            } else {
+                $('#controls_msg').removeClass('alert-success').addClass('alert-danger').text((data && data.error) || '{{ lang._("Failed to add LED schedule.") }}').show();
+            }
+        });
+    });
+
+    $(document).on('click', '.btn-del-led-sched', function() {
+        const domain = $(this).data('domain');
+        ajaxCall('/api/huaweifibremodem/service/ledScheduleDel', {domain: domain}, function(data) {
+            if (data && data.ok) {
+                $('#controls_msg').removeClass('alert-danger').addClass('alert-success').text('{{ lang._("LED-off schedule removed.") }}').show();
+                loadStatus(true);
+            } else {
+                $('#controls_msg').removeClass('alert-success').addClass('alert-danger').text((data && data.error) || '{{ lang._("Failed to remove LED schedule.") }}').show();
+            }
+        });
+    });
+
+    $('#btn_rotate_pw').click(function() {
+        const pw1 = $('#new_ont_pw').val();
+        const pw2 = $('#new_ont_pw_confirm').val();
+        if (!pw1 || pw1.length < 4) {
+            $('#controls_msg').removeClass('alert-success').addClass('alert-danger').text('{{ lang._("Password must be at least 4 characters.") }}').show();
+            return;
+        }
+        if (pw1 !== pw2) {
+            $('#controls_msg').removeClass('alert-success').addClass('alert-danger').text('{{ lang._("Passwords do not match.") }}').show();
+            return;
+        }
+        BootstrapDialog.confirm({
+            title: '{{ lang._("Rotate ONT Web Password") }}',
+            message: '{{ lang._("Change the Huawei ONT web login password and update OPNsense settings in lockstep?") }}',
+            type: BootstrapDialog.TYPE_WARNING,
+            callback: function(confirmed) {
+                if (confirmed) {
+                    ajaxCall('/api/huaweifibremodem/service/changePassword', {new_password: pw1}, function(data) {
+                        $('#new_ont_pw, #new_ont_pw_confirm').val('');
+                        if (data && data.ok) {
+                            $('#controls_msg').removeClass('alert-danger').addClass('alert-success').text(data.message || '{{ lang._("Password updated.") }}').show();
+                        } else {
+                            $('#controls_msg').removeClass('alert-success').addClass('alert-danger').text((data && data.error) || '{{ lang._("Password rotation failed.") }}').show();
+                        }
+                    });
+                }
+            }
+        });
+    });
+
+    $('#btn_run_diagnose').click(function() {
+        $('#diag_self_table tbody').html('<tr><td colspan="2" class="text-muted">{{ lang._("Running ONT self-diagnosis...") }}</td></tr>');
+        ajaxGet('/api/huaweifibremodem/service/diagnose', {}, function(data) {
+            if (!data || !data.ok) {
+                $('#diag_self_table tbody').html('<tr><td colspan="2" class="text-danger">' + escapeHtml((data && data.error) || '{{ lang._("Diagnosis failed.") }}') + '</td></tr>');
+                return;
+            }
+            const checks = data.checks || {};
+            $('#diag_self_table tbody').html(Object.keys(checks).map(k => {
+                const v = checks[k];
+                const ok = String(v).toUpperCase() === 'OK';
+                return '<tr><td><b>' + escapeHtml(k) + '</b></td><td><span class="label ' + (ok ? 'label-success' : 'label-danger') + '">' + escapeHtml(v) + '</span></td></tr>';
+            }).join(''));
+        });
+    });
+
+    $('#btn_run_ping').click(function() {
+        const host = ($('#ping_host').val() || '').trim();
+        const count = parseInt($('#ping_count').val(), 10) || 4;
+        if (!host) return;
+        $('#ping_output').text('{{ lang._("Running ping from ONT...") }}');
+        ajaxCall('/api/huaweifibremodem/service/ping', {host: host, count: count}, function(data) {
+            if (!data || !data.ok) {
+                $('#ping_output').text((data && data.error) || '{{ lang._("Ping failed.") }}');
+                return;
+            }
+            const p = data.ping || {};
+            $('#ping_output').text(
+                'State: ' + (p.state || '-') + '\n' +
+                'Host:  ' + (p.host || host) + '\n' +
+                'Sent:  ' + (p.repetitions || count) + '  Received: ' + (p.success_count || 0) + '  Lost: ' + (p.failure_count || 0) + '\n' +
+                'RTT:   min ' + (p.min_ms || 0) + ' ms / avg ' + (p.avg_ms || 0) + ' ms / max ' + (p.max_ms || 0) + ' ms'
+            );
+        });
+    });
+
     $('#btn_reboot').click(function() {
         BootstrapDialog.confirm({
             title: '{{ lang._("Reboot Huawei Fibre Modem") }}',
@@ -316,6 +435,8 @@ $(document).ready(function() {
     <li class="active"><a data-toggle="tab" href="#tab_overview">{{ lang._('Overview & Optical') }}</a></li>
     <li><a data-toggle="tab" href="#tab_ports">{{ lang._('Ethernet Ports') }}</a></li>
     <li><a data-toggle="tab" href="#tab_history">{{ lang._('Signal History') }}</a></li>
+    <li><a data-toggle="tab" href="#tab_provisioning">{{ lang._('Provisioning (Read-Only)') }}</a></li>
+    <li><a data-toggle="tab" href="#tab_diagnostics">{{ lang._('Diagnostics') }}</a></li>
     <li><a data-toggle="tab" href="#tab_controls">{{ lang._('Modem Controls') }}</a></li>
     <li><a data-toggle="tab" href="#tab_logs">{{ lang._('Modem Logs') }}</a></li>
 </ul>
@@ -426,6 +547,51 @@ $(document).ready(function() {
         </table>
     </div>
 
+    <div id="tab_provisioning" class="tab-pane fade" style="padding: 15px;">
+        <div class="alert alert-info" style="margin-bottom:12px;">
+            {{ lang._('Read-only view of ISP-provisioned ONT authentication, management LAN interface, and MAC filtering. Editing these in bridge mode can disrupt fibre connectivity or management access.') }}
+        </div>
+        <div class="row">
+            <div class="col-md-6">
+                <h4>{{ lang._('ONT Authentication') }}</h4>
+                <table id="prov_auth_table" class="table table-striped table-condensed">
+                    <tbody><tr><td class="text-muted">{{ lang._('Loading...') }}</td></tr></tbody>
+                </table>
+            </div>
+            <div class="col-md-6">
+                <h4>{{ lang._('Management LAN Interface') }}</h4>
+                <table id="prov_lan_table" class="table table-striped table-condensed">
+                    <thead><tr><th>{{ lang._('IP Address') }}</th><th>{{ lang._('Subnet Mask') }}</th><th>{{ lang._('Status') }}</th></tr></thead>
+                    <tbody><tr><td colspan="3" class="text-muted">{{ lang._('Loading...') }}</td></tr></tbody>
+                </table>
+                <h4>{{ lang._('MAC Filtering') }}</h4>
+                <div id="prov_mac_summary" style="padding: 6px 0;">-</div>
+            </div>
+        </div>
+    </div>
+
+    <div id="tab_diagnostics" class="tab-pane fade" style="padding: 15px;">
+        <div class="row">
+            <div class="col-md-6">
+                <h4>{{ lang._('One-Click ONT Self-Diagnosis') }}</h4>
+                <p><button id="btn_run_diagnose" class="btn btn-primary btn-sm" type="button"><i class="fa fa-stethoscope"></i> {{ lang._('Run Self-Diagnosis') }}</button></p>
+                <table id="diag_self_table" class="table table-striped table-condensed">
+                    <thead><tr><th>{{ lang._('Subsystem') }}</th><th>{{ lang._('Result') }}</th></tr></thead>
+                    <tbody><tr><td colspan="2" class="text-muted">{{ lang._('Click Run Self-Diagnosis to query the ONT.') }}</td></tr></tbody>
+                </table>
+            </div>
+            <div class="col-md-6">
+                <h4>{{ lang._('ONT Ping Diagnostic') }}</h4>
+                <div class="form-inline" style="margin-bottom:10px;">
+                    <input type="text" id="ping_host" class="form-control input-sm" placeholder="1.1.1.1 or 192.168.100.2" style="width:200px;"/>
+                    <input type="number" id="ping_count" class="form-control input-sm" min="1" max="10" value="4" style="width:65px;"/>
+                    <button id="btn_run_ping" class="btn btn-primary btn-sm" type="button"><i class="fa fa-exchange"></i> {{ lang._('Ping from ONT') }}</button>
+                </div>
+                <pre id="ping_output" style="min-height:95px; font-size:12px;">{{ lang._('Enter a host or IP and click Ping from ONT.') }}</pre>
+            </div>
+        </div>
+    </div>
+
     <div id="tab_controls" class="tab-pane fade" style="padding: 15px;">
         <div id="controls_msg" class="alert" style="display:none; margin-bottom:12px;"></div>
         <div id="autoreboot_panel" class="panel panel-default" style="display:none;">
@@ -463,17 +629,50 @@ $(document).ready(function() {
             </div>
         </div>
         <div class="panel panel-default">
-            <div class="panel-heading"><strong>{{ lang._('ONT Maintenance') }}</strong></div>
+            <div class="panel-heading"><strong>{{ lang._('Scheduled LED Off & Maintenance') }}</strong></div>
             <div class="panel-body">
-                <button class="btn btn-default btn-sm btn-led" data-state="on" type="button">
-                    <i class="fa fa-lightbulb-o"></i> {{ lang._('LEDs On') }}
-                </button>
-                <button class="btn btn-default btn-sm btn-led" data-state="off" type="button">
-                    <i class="fa fa-moon-o"></i> {{ lang._('LEDs Off') }}
-                </button>
-                <button id="btn_save_flash" class="btn btn-default btn-sm" type="button">
-                    <i class="fa fa-hdd-o"></i> {{ lang._('Save ONT Config to Flash') }}
-                </button>
+                <div style="margin-bottom: 12px;">
+                    <button class="btn btn-default btn-sm btn-led" data-state="on" type="button">
+                        <i class="fa fa-lightbulb-o"></i> {{ lang._('LEDs On') }}
+                    </button>
+                    <button class="btn btn-default btn-sm btn-led" data-state="off" type="button">
+                        <i class="fa fa-moon-o"></i> {{ lang._('LEDs Off') }}
+                    </button>
+                    <button class="btn btn-default btn-sm btn-led" data-state="schedule" type="button">
+                        <i class="fa fa-clock-o"></i> {{ lang._('LEDs Scheduled') }}
+                    </button>
+                    <button id="btn_save_flash" class="btn btn-default btn-sm" type="button">
+                        <i class="fa fa-hdd-o"></i> {{ lang._('Save ONT Config to Flash') }}
+                    </button>
+                    <a href="/api/huaweifibremodem/service/backupConfig" class="btn btn-default btn-sm">
+                        <i class="fa fa-download"></i> {{ lang._('Download ONT Config Backup') }}
+                    </a>
+                </div>
+                <div class="form-inline" style="margin-bottom: 10px;">
+                    <label>{{ lang._('Add LED-Off Window:') }}</label>
+                    <input type="time" id="led_sched_start" class="form-control input-sm" value="23:00"/>
+                    &nbsp;–&nbsp;
+                    <input type="time" id="led_sched_end" class="form-control input-sm" value="07:00"/>
+                    <button id="btn_add_led_sched" class="btn btn-primary btn-sm" type="button">
+                        <i class="fa fa-plus"></i> {{ lang._('Add Schedule') }}
+                    </button>
+                </div>
+                <table id="led_sched_table" class="table table-striped table-condensed" style="max-width:420px;">
+                    <thead><tr><th>{{ lang._('Start') }}</th><th>{{ lang._('End') }}</th><th></th></tr></thead>
+                    <tbody><tr><td colspan="3" class="text-muted">{{ lang._('Loading...') }}</td></tr></tbody>
+                </table>
+            </div>
+        </div>
+        <div class="panel panel-default">
+            <div class="panel-heading"><strong>{{ lang._('Rotate ONT Web Password') }}</strong></div>
+            <div class="panel-body">
+                <div class="form-inline">
+                    <input type="password" id="new_ont_pw" class="form-control input-sm" placeholder="{{ lang._('New ONT password') }}" style="width:190px;"/>
+                    <input type="password" id="new_ont_pw_confirm" class="form-control input-sm" placeholder="{{ lang._('Confirm password') }}" style="width:190px;"/>
+                    <button id="btn_rotate_pw" class="btn btn-warning btn-sm" type="button">
+                        <i class="fa fa-key"></i> {{ lang._('Rotate ONT & OPNsense Password') }}
+                    </button>
+                </div>
             </div>
         </div>
     </div>

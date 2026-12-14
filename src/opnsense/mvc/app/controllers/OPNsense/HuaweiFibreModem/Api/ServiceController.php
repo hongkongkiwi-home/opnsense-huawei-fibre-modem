@@ -100,11 +100,122 @@ class ServiceController extends ApiControllerBase
             $body = json_decode($this->request->getRawBody(), true);
             $state = is_array($body) ? (string)($body['state'] ?? '') : '';
         }
-        if (!in_array($state, ['on', 'off'], true)) {
-            return ['ok' => false, 'error' => "Invalid LED state; expected 'on' or 'off'."];
+        if (!in_array($state, ['on', 'off', 'schedule'], true)) {
+            return ['ok' => false, 'error' => "Invalid LED state; expected 'on', 'off', or 'schedule'."];
         }
         $backend = new Backend();
         return $this->decodeJsonOutput((string)$backend->configdpRun('huaweifibremodem led', [$state]));
+    }
+
+    public function ledScheduleAddAction()
+    {
+        if (!$this->request->isPost()) {
+            return ['ok' => false, 'error' => 'POST required'];
+        }
+        $body = json_decode($this->request->getRawBody(), true);
+        if (!is_array($body)) {
+            $body = $this->request->getPost();
+        }
+        $start = trim((string)($body['start_time'] ?? ''));
+        $end = trim((string)($body['end_time'] ?? ''));
+        if (!preg_match('/^\d{2}:\d{2}$/', $start) || !preg_match('/^\d{2}:\d{2}$/', $end)) {
+            return ['ok' => false, 'error' => 'Start and end times must be HH:MM.'];
+        }
+        $backend = new Backend();
+        return $this->decodeJsonOutput((string)$backend->configdpRun('huaweifibremodem led_schedule_add', [$start, $end]));
+    }
+
+    public function ledScheduleDelAction()
+    {
+        if (!$this->request->isPost()) {
+            return ['ok' => false, 'error' => 'POST required'];
+        }
+        $body = json_decode($this->request->getRawBody(), true);
+        if (!is_array($body)) {
+            $body = $this->request->getPost();
+        }
+        $domain = trim((string)($body['domain'] ?? ''));
+        if (!preg_match('/^InternetGatewayDevice\.X_HW_SSMPPDT\.Deviceinfo\.X_HW_LedOffTime\.\d+$/', $domain)) {
+            return ['ok' => false, 'error' => 'Invalid LED schedule domain.'];
+        }
+        $backend = new Backend();
+        return $this->decodeJsonOutput((string)$backend->configdpRun('huaweifibremodem led_schedule_del', [$domain]));
+    }
+
+    public function diagnoseAction()
+    {
+        $backend = new Backend();
+        return $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem diagnose'));
+    }
+
+    public function pingAction()
+    {
+        if (!$this->request->isPost()) {
+            return ['ok' => false, 'error' => 'POST required'];
+        }
+        $body = json_decode($this->request->getRawBody(), true);
+        if (!is_array($body)) {
+            $body = $this->request->getPost();
+        }
+        $host = trim((string)($body['host'] ?? ''));
+        $count = max(1, min(10, (int)($body['count'] ?? 4)));
+        if (!preg_match('/^[a-zA-Z0-9._:\-]{1,128}$/', $host)) {
+            return ['ok' => false, 'error' => 'Invalid host or IP address.'];
+        }
+        $backend = new Backend();
+        return $this->decodeJsonOutput((string)$backend->configdpRun('huaweifibremodem ping', [$host, (string)$count]));
+    }
+
+    public function backupConfigAction()
+    {
+        $backend = new Backend();
+        $res = $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem backup_config'));
+        if (empty($res['ok']) || empty($res['content_b64'])) {
+            return $res;
+        }
+        $raw = base64_decode((string)$res['content_b64'], true);
+        if ($raw === false) {
+            return ['ok' => false, 'error' => 'Failed to decode backup payload.'];
+        }
+        $filename = preg_replace('/[^a-zA-Z0-9._-]/', '_', (string)($res['filename'] ?? 'hw_ctree.xml'));
+        $this->response->setContentType('application/octet-stream');
+        $this->response->setHeader('Content-Disposition', 'attachment; filename="' . $filename . '"');
+        $this->response->setContent($raw);
+        return $this->response;
+    }
+
+    public function changePasswordAction()
+    {
+        if (!$this->request->isPost()) {
+            return ['ok' => false, 'error' => 'POST required'];
+        }
+        $body = json_decode($this->request->getRawBody(), true);
+        if (!is_array($body)) {
+            $body = $this->request->getPost();
+        }
+        $newPassword = (string)($body['new_password'] ?? '');
+        if (strlen($newPassword) < 4) {
+            return ['ok' => false, 'error' => 'New password must be at least 4 characters.'];
+        }
+        $pwFile = '/var/run/huawei_fibre_modem_pw.tmp';
+        if (file_put_contents($pwFile, $newPassword) === false) {
+            return ['ok' => false, 'error' => 'Unable to stage password change.'];
+        }
+        @chmod($pwFile, 0600);
+        $backend = new Backend();
+        $res = $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem change_password'));
+        @unlink($pwFile);
+        if (!empty($res['ok'])) {
+            $mdl = new \OPNsense\HuaweiFibreModem\Settings();
+            $mdl->password = $newPassword;
+            $mdl->serializeToConfig();
+            \OPNsense\Core\Config::getInstance()->save();
+            $backend->configdRun('template reload OPNsense/HuaweiFibreModem');
+            @chmod('/usr/local/etc/huawei-fibre-modem/config.json', 0600);
+            @unlink('/var/run/huawei_fibre_modem_cache.json');
+            $res['message'] = 'ONT web password rotated and OPNsense settings updated.';
+        }
+        return $res;
     }
 
     public function saveConfigAction()
