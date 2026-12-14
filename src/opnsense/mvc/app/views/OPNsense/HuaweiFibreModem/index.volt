@@ -1,6 +1,10 @@
 <script>
 $(document).ready(function() {
     let lastStatusPayload = null;
+    let canManageProvisioning = false;
+    let provisioningBusy = false;
+    let provisioningKey = '';
+    let statusRequest = 0;
 
     function formatBytes(bytes) {
         if (bytes === null || bytes === undefined) return '-';
@@ -103,6 +107,9 @@ $(document).ready(function() {
         if (!data || !data.ok) {
             $('#modem_error_text').text((data && data.error) ? data.error : '{{ lang._("Unable to reach modem.") }}');
             $('#modem_error_box').show();
+            $('#ploam_toggle, #prov_mac_controls, #prov_lan_form').hide();
+            $('#prov_mac_rules').empty();
+            $('#ploam_value').text('');
             return;
         }
         $('#modem_error_box').hide();
@@ -207,7 +214,10 @@ $(document).ready(function() {
         $('#prov_auth_table tbody').html([
             ['{{ lang._("PON Mode") }}', escapeHtml(oa.pon_mode || '-')],
             ['{{ lang._("GPON / ONT Serial") }}', '<code>' + escapeHtml(oa.gpon_sn || '-') + '</code>'],
-            ['{{ lang._("PLOAM Password") }}', oa.ploam_password_set ? '<code>' + escapeHtml(oa.ploam_password_masked) + '</code> <span class="label label-info">Configured (Read-Only)</span>' : '<span class="text-muted">Not set</span>'],
+            ['{{ lang._("PLOAM Password") }}', oa.ploam_password_set
+                ? '<code id="ploam_value">' + escapeHtml(oa.ploam_password_masked) + '</code>' +
+                  (canManageProvisioning ? ' <button type="button" id="ploam_toggle" class="btn btn-default btn-xs" aria-label="{{ lang._("Show PLOAM password") }}" aria-controls="ploam_value" aria-pressed="false"><i class="fa fa-eye" aria-hidden="true"></i></button>' : '')
+                : '<span class="text-muted">{{ lang._("Not set") }}</span>'],
             ['{{ lang._("LOID Auth") }}', oa.loid_enabled ? 'Enabled (' + escapeHtml(oa.loid || '-') + ')' : 'Disabled']
         ].map(r => '<tr><td style="width:40%"><b>' + r[0] + '</b></td><td>' + r[1] + '</td></tr>').join(''));
 
@@ -218,7 +228,35 @@ $(document).ready(function() {
 
         const mf = prov.mac_filter || {};
         const mfRules = mf.rules || [];
-        $('#prov_mac_summary').html((mf.enabled ? '<span class="label label-warning">Enabled</span>' : '<span class="label label-default">Disabled</span>') + ' &nbsp; Mode: <b>' + escapeHtml(mf.mode || 'Blacklist') + '</b> &nbsp; Rules: <b>' + mfRules.length + '</b>');
+        $('#prov_mac_summary').text(mf.supported
+            ? (mf.enabled ? '{{ lang._("Enabled") }}' : '{{ lang._("Disabled") }}') + ' / ' + mf.mode
+            : '{{ lang._("Unavailable") }}');
+        const $rules = $('#prov_mac_rules').empty();
+        mfRules.forEach(rule => {
+            const $item = $('<li>').append($('<code>').text(rule.mac));
+            if (canManageProvisioning && mf.supported) {
+                $item.append(' ', $('<button>', {
+                    type: 'button', class: 'btn btn-default btn-xs',
+                    text: '{{ lang._("Remove") }}', disabled: provisioningBusy
+                }).on('click', () => updateProvisioning('macFilter', {action: 'remove', value: rule.mac})));
+            }
+            $rules.append($item);
+        });
+        $('#prov_mac_controls').toggle(canManageProvisioning && Boolean(mf.supported));
+        $('#prov_opnsense_mac').text(mf.opnsense_mac || '{{ lang._("Could not verify the OPNsense MAC for this modem.") }}');
+        $('#prov_mac_use_local').toggle(Boolean(mf.opnsense_mac));
+
+        const primary = lanIfs.find(i => i.enabled &&
+            i.domain === 'InternetGatewayDevice.LANDevice.1.LANHostConfigManagement.IPInterface.1');
+        $('#prov_lan_form').toggle(canManageProvisioning && Boolean(primary));
+        const key = JSON.stringify([data.instance, data.modem_url, primary, mf.enabled, mf.mode]);
+        if (provisioningKey !== key) {
+            provisioningKey = key;
+            $('#prov_mac_enabled').prop('checked', Boolean(mf.enabled));
+            $('#prov_mac_mode').val(mf.mode || 'Blacklist');
+            $('#prov_lan_ip').val(primary ? primary.ip_address : '');
+            $('#prov_lan_mask').val(primary ? primary.subnet_mask : '');
+        }
 
         const voip = prov.voip || {};
         const vLines = voip.lines || [];
@@ -255,11 +293,13 @@ $(document).ready(function() {
 
     let selectedInstance = '';
     function loadStatus(force) {
+        const request = ++statusRequest;
         $('#btn_refresh_icon').addClass('fa-spin');
         const q = [];
         if (force) q.push('force=1');
         if (selectedInstance && selectedInstance !== 'modem') q.push('instance=' + encodeURIComponent(selectedInstance));
         ajaxGet('/api/huaweifibremodem/service/status' + (q.length ? '?' + q.join('&') : ''), {}, function(data) {
+            if (request !== statusRequest) return;
             $('#btn_refresh_icon').removeClass('fa-spin');
             renderStatus(data);
         });
@@ -267,19 +307,114 @@ $(document).ready(function() {
 
     function loadInstanceList() {
         ajaxGet('/api/huaweifibremodem/settings/get', {}, function(data) {
+            canManageProvisioning = Boolean(data && data.settings);
+            if (lastStatusPayload && lastStatusPayload.ok) renderStatus(lastStatusPayload);
             const modemMap = data && data.settings && data.settings.modems && data.settings.modems.modem ? data.settings.modems.modem : {};
             const modems = Object.values(modemMap || {});
             if (!modems.length) return;
             const $sel = $('#instance_select');
             $sel.empty().append('<option value="modem">' + escapeHtml('{{ lang._("Primary modem") }}') + '</option>');
-            modems.forEach(m => $sel.append('<option value="' + escapeHtml(m.name || '') + '">' + escapeHtml(m.name || 'modem') + '</option>'));
+            modems.forEach(m => $sel.append($('<option>').val(m.name || '').text(m.name || 'modem')));
             $sel.show();
         });
     }
 
     $('#instance_select').change(function() {
         selectedInstance = $(this).val() || '';
+        lastStatusPayload = null;
+        provisioningKey = '';
+        $('#prov_mac_controls, #prov_lan_form, #ploam_toggle').hide();
+        $('#prov_mac_rules, #ploam_value').empty();
         loadStatus(false);
+    });
+
+    function updateProvisioning(endpoint, payload) {
+        if (provisioningBusy || !lastStatusPayload || !lastStatusPayload.ok) return;
+        provisioningBusy = true;
+        payload.instance = lastStatusPayload.instance || 'modem';
+        const $controls = $('#prov_mac_controls :input, #prov_mac_rules :button, #prov_lan_form :input');
+        $controls.prop('disabled', true);
+        ajaxCall('/api/huaweifibremodem/service/' + endpoint, payload, function(data) {
+            if (!data || !data.ok) {
+                BootstrapDialog.alert($('<div>').text((data && data.error) || '{{ lang._("The modem change could not be confirmed.") }}'));
+            } else if (endpoint === 'setLan') {
+                BootstrapDialog.alert($('<div>').text('{{ lang._("Plugin Modem URL updated to") }} ' + data.modem_url));
+            }
+            provisioningBusy = false;
+            $controls.add('#prov_mac_rules :button').prop('disabled', false);
+            provisioningKey = '';
+            loadStatus(true);
+        });
+    }
+
+    $(document).on('click', '#ploam_toggle', function() {
+        const $button = $(this);
+        const $value = $('#ploam_value');
+        const status = lastStatusPayload;
+        if (!status || !status.ok) return;
+        if ($button.attr('aria-pressed') === 'true') {
+            $value.text(status.provisioning.ont_auth.ploam_password_masked);
+            $button.attr({'aria-label': '{{ lang._("Show PLOAM password") }}', 'aria-pressed': 'false'})
+                .find('i').attr('class', 'fa fa-eye');
+            return;
+        }
+        $button.prop('disabled', true);
+        ajaxCall('/api/huaweifibremodem/service/ploamPassword', {instance: status.instance || 'modem'}, function(data) {
+            if (!$.contains(document, $button[0]) || !$button.is(':visible')) return;
+            if (data && data.ok) {
+                $value.text(data.password);
+                $button.attr({'aria-label': '{{ lang._("Hide PLOAM password") }}', 'aria-pressed': 'true'})
+                    .find('i').attr('class', 'fa fa-eye-slash');
+            } else {
+                BootstrapDialog.alert($('<div>').text((data && data.error) || '{{ lang._("Could not read the PLOAM password.") }}'));
+            }
+        }).always(() => $button.prop('disabled', false));
+    });
+    $('a[href="#tab_provisioning"]').on('hide.bs.tab', function() {
+        const $button = $('#ploam_toggle[aria-pressed="true"]');
+        if ($button.length) $button.trigger('click');
+    });
+
+    $('#prov_mac_policy').on('submit', function(event) {
+        event.preventDefault();
+        const enabled = $('#prov_mac_enabled').prop('checked');
+        const mode = $('#prov_mac_mode').val();
+        const mf = lastStatusPayload?.provisioning?.mac_filter;
+        if (!mf) return;
+        const mac = mf.opnsense_mac;
+        const listed = mac && mf.rules.some(r => r.mac.toLowerCase() === mac.toLowerCase());
+        if (enabled && (!mac || (mode === 'Whitelist' ? !listed : listed))) {
+            const warning = !mac ? '{{ lang._("Filtering could lock out OPNsense. Its modem-facing MAC could not be detected.") }}'
+                : (mode === 'Whitelist' ? '{{ lang._("Add the OPNsense MAC to the whitelist before enabling it.") }}'
+                    : '{{ lang._("Remove the OPNsense MAC from the blacklist before enabling it.") }}') + ' ' + mac;
+            BootstrapDialog.alert($('<div>').text(warning));
+            return;
+        }
+        updateProvisioning('macFilter', {action: 'set', value: enabled ? '1' : '0', mode});
+    });
+    $('#prov_mac_use_local').on('click', function() {
+        const mac = lastStatusPayload?.provisioning?.mac_filter?.opnsense_mac;
+        if (mac) $('#prov_mac_address').val(mac).trigger('focus');
+    });
+    $('#prov_mac_add').on('submit', function(event) {
+        event.preventDefault();
+        updateProvisioning('macFilter', {action: 'add', value: $('#prov_mac_address').val().trim()});
+    });
+    $('#prov_lan_form').on('submit', function(event) {
+        event.preventDefault();
+        const status = lastStatusPayload;
+        if (!status || !status.ok) return;
+        const payload = {
+            ip_address: $('#prov_lan_ip').val().trim(),
+            subnet_mask: $('#prov_lan_mask').val().trim(),
+            modem_url: status.modem_url
+        };
+        BootstrapDialog.confirm({
+            message: '{{ lang._("Moving the modem can interrupt management access and affect DHCP clients. Continue with the new address and subnet?") }}',
+            callback: confirmed => {
+                if (confirmed && lastStatusPayload?.instance === status.instance) updateProvisioning('setLan', payload);
+            }
+        });
     });
 
     function loadHistory() {
@@ -645,7 +780,7 @@ $(document).ready(function() {
     <li class="active"><a data-toggle="tab" href="#tab_overview">{{ lang._('Overview & Optical') }}</a></li>
     <li><a data-toggle="tab" href="#tab_ports">{{ lang._('Ethernet Ports') }}</a></li>
     <li><a data-toggle="tab" href="#tab_history">{{ lang._('Signal History') }}</a></li>
-    <li><a data-toggle="tab" href="#tab_provisioning">{{ lang._('Provisioning (Read-Only)') }}</a></li>
+    <li><a data-toggle="tab" href="#tab_provisioning">{{ lang._('Provisioning') }}</a></li>
     <li><a data-toggle="tab" href="#tab_diagnostics">{{ lang._('Diagnostics') }}</a></li>
     <li><a data-toggle="tab" href="#tab_controls">{{ lang._('Modem Controls') }}</a></li>
     <li><a data-toggle="tab" href="#tab_logs">{{ lang._('Modem Logs') }}</a></li>
@@ -779,9 +914,6 @@ $(document).ready(function() {
     </div>
 
     <div id="tab_provisioning" class="tab-pane fade" style="padding: 15px;">
-        <div class="alert alert-info" style="margin-bottom:12px;">
-            {{ lang._('Read-only view of ISP-provisioned ONT authentication, management LAN interface, and MAC filtering. Editing these in bridge mode can disrupt fibre connectivity or management access.') }}
-        </div>
         <div class="row">
             <div class="col-md-6">
                 <h4>{{ lang._('ONT Authentication') }}</h4>
@@ -795,8 +927,37 @@ $(document).ready(function() {
                     <thead><tr><th>{{ lang._('IP Address') }}</th><th>{{ lang._('Subnet Mask') }}</th><th>{{ lang._('Status') }}</th></tr></thead>
                     <tbody><tr><td colspan="3" class="text-muted">{{ lang._('Loading...') }}</td></tr></tbody>
                 </table>
+                <form id="prov_lan_form" class="form-inline" style="display:none; margin-bottom: 18px;">
+                    <label for="prov_lan_ip">{{ lang._('IPv4 address') }}</label>
+                    <input id="prov_lan_ip" class="form-control input-sm" type="text" inputmode="decimal" maxlength="15" required>
+                    <label for="prov_lan_mask">{{ lang._('Subnet mask') }}</label>
+                    <input id="prov_lan_mask" class="form-control input-sm" type="text" inputmode="decimal" maxlength="15" required>
+                    <button type="submit" class="btn btn-default btn-sm">{{ lang._('Apply LAN settings') }}</button>
+                    <p class="help-block">{{ lang._('For a new subnet, first add an OPNsense address or Virtual IP on the modem-facing interface. Check the modem DHCP pool if you use it.') }}</p>
+                </form>
                 <h4>{{ lang._('MAC Filtering') }}</h4>
                 <div id="prov_mac_summary" style="padding: 6px 0;">-</div>
+                <ul id="prov_mac_rules"></ul>
+                <div id="prov_mac_controls" style="display:none;">
+                    <div class="alert alert-warning">
+                        {{ lang._('MAC filtering can lock out OPNsense. Include its MAC in whitelist mode and keep it off the list in blacklist mode.') }}
+                        <br>{{ lang._('OPNsense modem-facing MAC') }} <code id="prov_opnsense_mac"></code>
+                    </div>
+                    <form id="prov_mac_policy" class="form-inline">
+                        <label><input type="checkbox" id="prov_mac_enabled"> {{ lang._('Enable filtering') }}</label>
+                        <select id="prov_mac_mode" class="form-control input-sm" aria-label="{{ lang._('MAC filter mode') }}">
+                            <option value="Blacklist">{{ lang._('Blacklist') }}</option>
+                            <option value="Whitelist">{{ lang._('Whitelist') }}</option>
+                        </select>
+                        <button type="submit" class="btn btn-default btn-sm">{{ lang._('Apply filter settings') }}</button>
+                    </form>
+                    <form id="prov_mac_add" class="form-inline" style="margin-top: 8px;">
+                        <label for="prov_mac_address">{{ lang._('MAC address') }}</label>
+                        <input id="prov_mac_address" class="form-control input-sm" type="text" placeholder="00:11:22:33:44:55" pattern="([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}" maxlength="17" required>
+                        <button type="button" id="prov_mac_use_local" class="btn btn-default btn-sm">{{ lang._('Use OPNsense MAC') }}</button>
+                        <button type="submit" class="btn btn-default btn-sm">{{ lang._('Add MAC') }}</button>
+                    </form>
+                </div>
             </div>
         </div>
         <div class="row" style="margin-top: 10px;">

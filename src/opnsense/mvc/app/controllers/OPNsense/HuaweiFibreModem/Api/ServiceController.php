@@ -30,6 +30,8 @@ namespace OPNsense\HuaweiFibreModem\Api;
 
 use OPNsense\Base\ApiControllerBase;
 use OPNsense\Core\Backend;
+use OPNsense\Core\Config;
+use OPNsense\HuaweiFibreModem\Settings;
 
 class ServiceController extends ApiControllerBase
 {
@@ -45,6 +47,117 @@ class ServiceController extends ApiControllerBase
         return $data;
     }
 
+    private function provisionRequest(): ?array
+    {
+        if (!$this->request->isPost()) {
+            return null;
+        }
+        $body = json_decode($this->request->getRawBody(), true);
+        $body = is_array($body) ? $body : $this->request->getPost();
+        $instance = $body['instance'] ?? 'modem';
+        if (!is_string($instance) || !preg_match('/\A[a-zA-Z0-9._-]{1,32}\z/', $instance)) {
+            return null;
+        }
+        $body['instance'] = $instance;
+        return $body;
+    }
+
+    public function ploamPasswordAction()
+    {
+        $body = $this->provisionRequest();
+        if ($body === null) {
+            return ['ok' => false, 'error' => 'A valid POST request is required.'];
+        }
+        $this->response->setHeader('Cache-Control', 'no-store');
+        return $this->decodeJsonOutput((string)(new Backend())->configdpRun(
+            'huaweifibremodem ploam_password',
+            [$body['instance']]
+        ));
+    }
+
+    public function macFilterAction()
+    {
+        $body = $this->provisionRequest();
+        $action = $body['action'] ?? '';
+        $value = $body['value'] ?? '';
+        $mode = $body['mode'] ?? 'Blacklist';
+        if ($body === null || !is_string($value) || !in_array($mode, ['Blacklist', 'Whitelist'], true) ||
+            !(($action === 'set' && in_array($value, ['0', '1'], true)) ||
+              (in_array($action, ['add', 'remove'], true) && preg_match('/\A(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\z/i', $value)))
+        ) {
+            return ['ok' => false, 'error' => 'Invalid MAC filter settings or address.'];
+        }
+        return $this->decodeJsonOutput((string)(new Backend())->configdpRun(
+            'huaweifibremodem mac_filter',
+            [$body['instance'], $action, strtolower($value), $mode]
+        ));
+    }
+
+    public function setLanAction()
+    {
+        $body = $this->provisionRequest();
+        $ip = $body['ip_address'] ?? null;
+        $mask = $body['subnet_mask'] ?? null;
+        $expectedUrl = $body['modem_url'] ?? null;
+        if ($body === null || !is_string($ip) || !is_string($mask) || !is_string($expectedUrl) ||
+            !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ||
+            !filter_var($mask, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+        ) {
+            return ['ok' => false, 'error' => 'A modem URL, IPv4 address and subnet mask are required.'];
+        }
+
+        // Serialize this operation with edits to OPNsense settings so the
+        // matching instance still exists when the modem finishes moving.
+        $config = Config::getInstance();
+        $config->lock();
+        try {
+            $settings = new Settings();
+            $instance = $settings;
+            if (strcasecmp($body['instance'], 'modem') !== 0) {
+                $instance = null;
+                foreach ($settings->modems->modem->iterateItems() as $candidate) {
+                    if (strcasecmp((string)$candidate->name, $body['instance']) === 0) {
+                        if ($instance !== null) {
+                            return ['ok' => false, 'error' => 'More than one modem uses this instance name.'];
+                        }
+                        $instance = $candidate;
+                    }
+                }
+            }
+            $oldUrl = rtrim((string)($instance->modem_url ?? ''), '/');
+            if ($instance === null || $oldUrl !== $expectedUrl ||
+                !preg_match('~\A(https?://)([0-9.]+)((?::[0-9]+)?(?:/.*)?)\z~', $oldUrl, $parts)
+            ) {
+                return ['ok' => false, 'error' => 'The modem settings changed or the URL is not an IPv4 address. Refresh and try again.'];
+            }
+            $newUrl = $parts[1] . $ip . $parts[3];
+            $backend = new Backend();
+            $result = $this->decodeJsonOutput((string)$backend->configdpRun(
+                'huaweifibremodem set_lan',
+                [$body['instance'], $oldUrl, $ip, $mask]
+            ));
+            if (empty($result['ok']) || ($result['modem_url'] ?? '') !== $newUrl) {
+                return ['ok' => false, 'error' => $result['error'] ?? 'The modem address could not be confirmed.'];
+            }
+
+            $instance->modem_url = $newUrl;
+            if ($oldUrl !== $newUrl) {
+                if (!$settings->serializeToConfig()) {
+                    return ['ok' => false, 'error' => "The modem moved to $newUrl. Save this URL manually in plugin Settings."];
+                }
+                $config->save();
+            }
+        } finally {
+            $config->unlock();
+        }
+        $reload = trim((string)$backend->configdRun('template reload OPNsense/HuaweiFibreModem'));
+        if ($reload !== 'OK') {
+            return ['ok' => false, 'error' => "The modem and saved URL are updated to $newUrl. Plugin configuration reload failed."];
+        }
+        @chmod('/usr/local/etc/huawei-fibre-modem/config.json', 0600);
+        return ['ok' => true, 'modem_url' => $newUrl];
+    }
+
     public function statusAction()
     {
         $backend = new Backend();
@@ -52,7 +165,7 @@ class ServiceController extends ApiControllerBase
         $instance = preg_replace('/[^a-zA-Z0-9._\-]/', '', (string)$this->request->getQuery('instance', 'string', ''));
         if ($force) {
             if ($instance !== '' && $instance !== 'modem') {
-                return $this->decodeJsonOutput((string)$backend->configdpRun('huaweifibremodem status_one', [$instance]));
+                return $this->decodeJsonOutput((string)$backend->configdpRun('huaweifibremodem refresh_one', [$instance]));
             }
             return $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem refresh'));
         }

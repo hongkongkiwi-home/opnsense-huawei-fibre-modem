@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 mod parser;
+mod provisioning;
 
 use base64::Engine;
 use parser::*;
@@ -932,24 +933,21 @@ impl HuaweiClient {
             .get("/html/ssmp/reboot/reboot.asp")
             .map(|h| parse_autoreboot_page(&h))
             .unwrap_or_default();
-        let ont_auth = self
-            .get_any(&[
-                "/html/amp/ontauth/passwordcommon.asp",
-                "/html/amp/ontauth/password.asp",
-            ])
-            .map(|h| parse_ont_auth_page(&h))
-            .unwrap_or_default();
+        let (ont_auth, _) = self.ont_auth();
         let lan_dhcp = self
-            .get("/html/bbsp/dhcp/dhcp.asp")
+            .get(provisioning::LAN_PAGE)
             .map(|h| parse_lan_dhcp_page(&h))
             .unwrap_or_default();
         let mac_filter = self
-            .get("/html/bbsp/macfilter/macfilter.asp")
-            .map(|h| parse_mac_filter_page(&h))
-            .unwrap_or_else(|_| MacFilterInfo {
-                mode: "Blacklist".into(),
-                ..Default::default()
-            });
+            .get(provisioning::MAC_PAGE)
+            .map(|page| {
+                let mut filter = parse_mac_filter_page(&page);
+                if filter.supported {
+                    filter.opnsense_mac = self.opnsense_mac(&page);
+                }
+                filter
+            })
+            .unwrap_or_default();
         let voip = match self.get("/html/voip/status/voipmaintain.asp") {
             Ok(vh) => {
                 let proto = parse_voip_protocol(&vh);
@@ -1450,7 +1448,9 @@ fn main() {
         for inst in &enabled {
             let paths = paths_for(&inst.tag());
             if !force {
-                if let Some(cached) = read_cache(&paths.cache, inst.cache_ttl) {
+                if let Some(cached) = read_cache(&paths.cache, inst.cache_ttl)
+                    .filter(|data| data.modem_url == inst.modem_url.trim_end_matches('/'))
+                {
                     out.push_str(&format_prometheus_metrics(Some(&cached), Some(inst.inst_name())));
                     continue;
                 }
@@ -1508,7 +1508,9 @@ fn main() {
     paths.cache = cache_path.clone();
 
     if matches!(cmd, "status" | "health") && !force {
-        if let Some(cached) = read_cache(&paths.cache, inst.cache_ttl) {
+        if let Some(cached) = read_cache(&paths.cache, inst.cache_ttl)
+            .filter(|data| data.modem_url == inst.modem_url.trim_end_matches('/'))
+        {
             if cmd == "health" {
                 let summary = build_health_summary(&cached);
                 let healthy = summary["healthy"].as_bool().unwrap_or(false);
@@ -1558,7 +1560,11 @@ fn main() {
         return;
     }
 
-    let _lock = acquire_lock(&lock_path);
+    let lock = acquire_lock(&lock_path);
+    if lock.is_none() && matches!(cmd, "mac-filter" | "set-lan" | "ploam-password") {
+        println!("{}", serde_json::json!({"ok": false, "error": "Modem is busy. Try again shortly."}));
+        return;
+    }
     let mut client = HuaweiClient::new(&inst.modem_url, &inst.username, &inst.password, inst.timeout, inst.verify_ssl);
     let t0 = Instant::now();
 
@@ -1626,6 +1632,26 @@ fn main() {
                 }
                 let dns = args.get(1).map(|s| s.as_str());
                 Ok(client.run_nslookup(&args[0], dns)?.to_string())
+            }
+            "ploam-password" => {
+                let (_, password) = client.ont_auth();
+                let password = password.ok_or("The modem did not provide a PLOAM password.")?;
+                Ok(serde_json::json!({"ok": true, "password": provisioning::display_ploam_password(password)}).to_string())
+            }
+            "mac-filter" | "set-lan" => {
+                let result = if cmd == "mac-filter" {
+                    client.update_mac_filter(args)
+                } else if let [expected_url, ip, mask] = args {
+                    if expected_url != &client.base_url {
+                        return Err("The plugin connection settings changed. Refresh and try again.".into());
+                    }
+                    client.update_lan(ip, mask)
+                } else {
+                    return Err("Expected the current modem URL, LAN address and subnet mask.".into());
+                };
+                let _ = fs::remove_file(&cache_path);
+                let _ = fs::remove_file(&paths.session);
+                Ok(result?.to_string())
             }
             "backup-config" => Ok(client.download_config_backup()?.to_string()),
             "save-config" => Ok(client.save_config()?.to_string()),

@@ -117,6 +117,23 @@ reach `http://192.168.100.1`.
    or add any of the four **Huawei Fibre Modem** widgets to your OPNsense
    Dashboard.
 
+## Modem provisioning
+
+Users with the full Huawei Fibre Modem privilege can reveal the PLOAM password,
+manage MAC filtering, and edit the modem's primary management IPv4 address and
+subnet mask on the **Provisioning** tab. The password stays masked in status
+and diagnostics.
+
+Use **Use OPNsense MAC** to fill in the detected modem-facing MAC. Include it
+when enabling a whitelist and keep it off the list when enabling a blacklist.
+Disable filtering before switching between active filter modes.
+
+For a subnet change, first configure an OPNsense IP or Virtual IP in the new
+subnet on the modem-facing interface. Use the modem's directly connected IPv4
+address in Modem URL. Once the plugin confirms the change, it updates that
+instance's Modem URL. Check the modem's DHCP pool separately if you use its
+DHCP server.
+
 ## Alerts & Notifications
 
 Health alerts are always emitted to the OPNsense **system log** with facility
@@ -174,7 +191,7 @@ All endpoints require standard OPNsense API authentication and the
 monitoring users: it grants the status page, syslog log page and the read-only
 endpoints (`status`, `health`, `test`, `metrics`, `history`, `logs`,
 `diagnose`, `ping`, `traceroute`, `nslookup`) without LED, reboot, backup,
-password or auto-reboot control:
+password, LAN address, MAC filtering or auto-reboot control:
 
 | Method | Endpoint | Description |
 | --- | --- | --- |

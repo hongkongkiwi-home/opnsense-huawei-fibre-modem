@@ -147,6 +147,10 @@ pub struct MacFilterRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct MacFilterInfo {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub opnsense_mac: Option<String>,
     pub enabled: bool,
     pub mode: String,
     pub rules: Vec<MacFilterRule>,
@@ -655,7 +659,8 @@ pub fn parse_autoreboot_page(html: &str) -> AutoRebootInfo {
     out
 }
 
-pub fn parse_ont_auth_page(html: &str) -> OntAuthInfo {
+pub fn parse_ont_auth_page(html: &str) -> (OntAuthInfo, Option<String>) {
+    let mut password = None;
     let mut out = OntAuthInfo::default();
     if let Some(c) = Regex::new(r#"var\s+ontPonMode\s*=\s*['"]([^'"]+)['"]"#).unwrap().captures(html) {
         out.pon_mode = c[1].to_uppercase();
@@ -677,9 +682,10 @@ pub fn parse_ont_auth_page(html: &str) -> OntAuthInfo {
         if args.len() >= 6 && !args[5].is_empty() {
             out.ploam_password_set = true;
             out.ploam_password_masked = mask_secret(&args[5]);
+            password = Some(args[5].clone());
         }
     }
-    out
+    (out, password)
 }
 
 pub fn parse_lan_dhcp_page(html: &str) -> LanDhcpInfo {
@@ -699,30 +705,38 @@ pub fn parse_lan_dhcp_page(html: &str) -> LanDhcpInfo {
 }
 
 pub fn parse_mac_filter_page(html: &str) -> MacFilterInfo {
-    let enabled = Regex::new(r#"var\s+enableFilter\s*=\s*['"](\d+)['"]"#)
-        .unwrap()
-        .captures(html)
-        .map(|c| &c[1] == "1")
-        .unwrap_or(false);
-    let mode_val = Regex::new(r#"var\s+Mode\s*=\s*['"](\d+)['"]"#)
-        .unwrap()
-        .captures(html)
-        .map(|c| c[1].to_string())
-        .unwrap_or_else(|| "0".to_string());
+    let filter_flag = |name| {
+        let pattern = format!(r#"\bvar\s+{name}\s*=\s*['"]([01])['"]"#);
+        Regex::new(&pattern).unwrap().captures(html).map(|c| &c[1] == "1")
+    };
+    let enabled = filter_flag("enableFilter");
+    let whitelist = filter_flag("Mode");
     let mut rules = Vec::new();
+    let mut recognized = true;
+    let mac_colon = Regex::new(r"(?i)^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$").unwrap();
+    let mac_plain = Regex::new(r"(?i)^[0-9a-f]{12}$").unwrap();
     for cap in Regex::new(r"new\s+stMacFilter\(([^)]+)\)").unwrap().captures_iter(html) {
         let args = parse_js_args(&cap[1]);
-        if args.len() >= 2 && !args[0].is_empty() {
-            rules.push(MacFilterRule {
-                domain: args[0].clone(),
-                mac: args[1].clone(),
-            });
+        if args.len() < 2 || !args[0].starts_with("InternetGatewayDevice.X_HW_Security.MacFilter.") {
+            continue;
         }
+        let mac = args[1].to_ascii_lowercase();
+        let mac = if mac_colon.is_match(&mac) {
+            mac
+        } else if mac_plain.is_match(&mac) {
+            (0..12).step_by(2).map(|i| &mac[i..i+2]).collect::<Vec<_>>().join(":")
+        } else {
+            recognized = false;
+            continue;
+        };
+        rules.push(MacFilterRule { domain: args[0].clone(), mac });
     }
     MacFilterInfo {
-        enabled,
-        mode: if mode_val == "1" { "Whitelist".into() } else { "Blacklist".into() },
+        supported: recognized && enabled.is_some() && whitelist.is_some(),
+        enabled: enabled.unwrap_or(false),
+        mode: if whitelist == Some(true) { "Whitelist".into() } else { "Blacklist".into() },
         rules,
+        opnsense_mac: None,
     }
 }
 
@@ -827,21 +841,35 @@ pub fn parse_wan_list_page(html: &str) -> Vec<WanConnectionInfo> {
 }
 
 pub fn parse_lan_clients_page(html: &str) -> Vec<LanClientInfo> {
-    let mut out = Vec::new();
+    let mut clients: Vec<LanClientInfo> = Vec::new();
+    let mut by_connection = std::collections::HashMap::<_, usize>::new();
     for cap in Regex::new(r"new\s+USERDevice\(([^)]+)\)").unwrap().captures_iter(html) {
         let args = parse_js_args(&cap[1]);
-        if args.len() >= 10 && !args[0].is_empty() && (!args[1].is_empty() || !args[2].is_empty()) {
-            out.push(LanClientInfo {
-                ip_address: args[1].clone(),
-                mac_address: args[2].clone(),
-                port: args[3].clone(),
-                status: args[6].clone(),
-                port_type: args[7].clone(),
-                hostname: args[9].clone(),
-            });
+        if args.len() < 10 || args[0].is_empty() || (args[1].is_empty() && args[2].is_empty()) {
+            continue;
         }
+        let key = (args[1].clone(), args[2].to_ascii_lowercase(), args[3].clone());
+        if let Some(&index) = by_connection.get(&key) {
+            let client = &mut clients[index];
+            if args[6].eq_ignore_ascii_case("online") || client.status.is_empty() {
+                client.status.clone_from(&args[6]);
+            }
+            if client.hostname.is_empty() || client.hostname == "-" {
+                client.hostname.clone_from(&args[9]);
+            }
+            continue;
+        }
+        by_connection.insert(key, clients.len());
+        clients.push(LanClientInfo {
+            ip_address: args[1].clone(),
+            mac_address: args[2].clone(),
+            port: args[3].clone(),
+            status: args[6].clone(),
+            port_type: args[7].clone(),
+            hostname: args[9].clone(),
+        });
     }
-    out
+    clients
 }
 
 /// Best-effort WLAN parse from the Huawei WLAN basic-settings pages. Only the
@@ -1272,11 +1300,20 @@ new LANStats("InternetGatewayDevice.X_HW_DEBUG.AMP.LANPort.1.Statistics","100","
 
     #[test]
     fn test_provisioning_autoreboot_and_diagnostics() {
-        let auth = parse_ont_auth_page(
-            r#"var ontPonMode = 'gpon'; new stDevInfo("d","4857544300000001","15","","","3830343937373531")"#,
+        let (auth, password) = parse_ont_auth_page(
+            r#"var ontPonMode = 'gpon'; new stDevInfo("d","4857544300000001","15","","","53796e746865746963")"#,
         );
         assert!(auth.ploam_password_set);
-        assert!(auth.ploam_password_masked.ends_with("31"));
+        assert!(auth.ploam_password_masked.ends_with("63"));
+        assert_eq!(password.as_deref(), Some("53796e746865746963"));
+        assert!(!serde_json::to_string(&auth).unwrap().contains(password.as_deref().unwrap()));
+
+        let filter = parse_mac_filter_page(r#"var enableFilter = '1'; var Mode = '1';
+            new stMacFilter("InternetGatewayDevice.X_HW_Security.MacFilter.1","001122334455","")"#);
+        assert!(filter.supported && filter.enabled);
+        assert_eq!(filter.mode, "Whitelist");
+        assert_eq!(filter.rules[0].mac, "00:11:22:33:44:55");
+        assert!(!parse_mac_filter_page("var enableFilter = '0';").supported);
 
         let ar = parse_autoreboot_page(
             r#"new stEnableReboot("InternetGatewayDevice.X_HW_AutoReboot","1","15","120","330","30","1000","1")"#,
@@ -1302,10 +1339,15 @@ new LANStats("InternetGatewayDevice.X_HW_DEBUG.AMP.LANPort.1.Statistics","100","
         assert_eq!(voip.lines[0].register_error, "-");
 
         let clients = parse_lan_clients_page(
-            r#"new USERDevice("d.1","192.168.100.2","aa:bb:cc:dd:ee:ff","LAN1","Static","PC","ONLINE","ETH","100","opnsense")"#,
+            r#"
+            new USERDevice("d.1","192.168.100.2","aa:bb:cc:dd:ee:ff","LAN1","Static","PC","Offline","ETH","100","-")
+            new USERDevice("d.2","192.168.100.2","AA:BB:CC:DD:EE:FF","LAN1","Static","PC","Online","ETH","100","opnsense")
+            new USERDevice("d.3","192.168.100.3","aa:bb:cc:dd:ee:ff","LAN1","Static","PC","ONLINE","ETH","100","opnsense")
+            "#,
         );
-        assert_eq!(clients.len(), 1);
+        assert_eq!(clients.len(), 2);
         assert_eq!(clients[0].hostname, "opnsense");
+        assert_eq!(clients[0].status, "Online");
         assert_eq!(clients[0].ip_address, "192.168.100.2");
     }
 
