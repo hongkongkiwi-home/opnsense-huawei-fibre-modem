@@ -97,10 +97,14 @@ All endpoints require standard OPNsense API authentication and the
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/api/huaweifibremodem/service/status` | Cached JSON telemetry (`?force=1` bypasses cache) |
+| `GET` | `/api/huaweifibremodem/service/health` | Compact healthcheck summary (`healthy: true\|false`, `issues`) |
 | `GET` | `/api/huaweifibremodem/service/history` | Rolling optical power & temperature history + min/avg/max |
+| `POST` | `/api/huaweifibremodem/service/clearHistory` | Clear recorded signal history |
 | `POST` | `/api/huaweifibremodem/service/test` | Verify login and return summary + latency |
 | `GET` | `/api/huaweifibremodem/service/logs` | Fetch ONT user logs |
 | `POST` | `/api/huaweifibremodem/service/led` | Toggle ONT LEDs (`{"state": "on" \| "off"}`) |
+| `POST` | `/api/huaweifibremodem/service/autoReboot` | Update ONT scheduled auto-reboot policy |
+| `POST` | `/api/huaweifibremodem/service/saveConfig` | Persist ONT configuration to flash (`DBSave`) |
 | `POST` | `/api/huaweifibremodem/service/reboot` | Reboot the ONT |
 | `GET` | `/api/huaweifibremodem/service/metrics` | Prometheus metrics exposition |
 

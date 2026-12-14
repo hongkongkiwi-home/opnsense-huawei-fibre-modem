@@ -118,6 +118,16 @@ $(document).ready(function() {
                 '</tr>';
             }).join(''));
         }
+
+        const ar = data.auto_reboot || {};
+        if (ar.supported) {
+            $('#ar_enabled').prop('checked', !!ar.enabled);
+            $('#ar_days').val(ar.running_days || 15);
+            $('#ar_start').val(ar.start_time || '02:00');
+            $('#ar_end').val(ar.end_time || '05:30');
+            $('#ar_traffic').prop('checked', !!ar.enable_traffic);
+            $('#autoreboot_panel').show();
+        }
     }
 
     function loadStatus(force) {
@@ -234,6 +244,43 @@ $(document).ready(function() {
         });
     });
 
+    $(window).on('beforeunload', function() {
+        if (autoRefreshTimer) clearInterval(autoRefreshTimer);
+    });
+
+    function hhmmToMinutes(val) {
+        const parts = String(val || '02:00').split(':');
+        return (parseInt(parts[0], 10) || 0) * 60 + (parseInt(parts[1], 10) || 0);
+    }
+
+    $('#btn_save_autoreboot').click(function() {
+        const payload = {
+            enabled: $('#ar_enabled').is(':checked'),
+            running_days: parseInt($('#ar_days').val(), 10) || 15,
+            start_minutes: hhmmToMinutes($('#ar_start').val()),
+            end_minutes: hhmmToMinutes($('#ar_end').val()),
+            enable_traffic: $('#ar_traffic').is(':checked')
+        };
+        ajaxCall('/api/huaweifibremodem/service/autoReboot', payload, function(data) {
+            if (data && data.ok) {
+                $('#controls_msg').removeClass('alert-danger').addClass('alert-success').text('{{ lang._("ONT scheduled auto-reboot settings updated.") }}').show();
+                loadStatus(true);
+            } else {
+                $('#controls_msg').removeClass('alert-success').addClass('alert-danger').text((data && data.error) || '{{ lang._("Failed to update auto-reboot settings.") }}').show();
+            }
+        });
+    });
+
+    $('#btn_save_flash').click(function() {
+        ajaxCall('/api/huaweifibremodem/service/saveConfig', {}, function(data) {
+            if (data && data.ok) {
+                $('#controls_msg').removeClass('alert-danger').addClass('alert-success').text(data.message || '{{ lang._("Saved to ONT flash.") }}').show();
+            } else {
+                $('#controls_msg').removeClass('alert-success').addClass('alert-danger').text((data && data.error) || '{{ lang._("Failed to save ONT config.") }}').show();
+            }
+        });
+    });
+
     $('#btn_reboot').click(function() {
         BootstrapDialog.confirm({
             title: '{{ lang._("Reboot Huawei Fibre Modem") }}',
@@ -269,6 +316,7 @@ $(document).ready(function() {
     <li class="active"><a data-toggle="tab" href="#tab_overview">{{ lang._('Overview & Optical') }}</a></li>
     <li><a data-toggle="tab" href="#tab_ports">{{ lang._('Ethernet Ports') }}</a></li>
     <li><a data-toggle="tab" href="#tab_history">{{ lang._('Signal History') }}</a></li>
+    <li><a data-toggle="tab" href="#tab_controls">{{ lang._('Modem Controls') }}</a></li>
     <li><a data-toggle="tab" href="#tab_logs">{{ lang._('Modem Logs') }}</a></li>
 </ul>
 
@@ -378,12 +426,67 @@ $(document).ready(function() {
         </table>
     </div>
 
+    <div id="tab_controls" class="tab-pane fade" style="padding: 15px;">
+        <div id="controls_msg" class="alert" style="display:none; margin-bottom:12px;"></div>
+        <div id="autoreboot_panel" class="panel panel-default" style="display:none;">
+            <div class="panel-heading"><strong>{{ lang._('ONT Scheduled Auto-Reboot') }}</strong></div>
+            <div class="panel-body">
+                <div class="form-horizontal">
+                    <div class="form-group">
+                        <label class="col-sm-3 control-label">{{ lang._('Enable Scheduled Reboot') }}</label>
+                        <div class="col-sm-6"><input type="checkbox" id="ar_enabled"/></div>
+                    </div>
+                    <div class="form-group">
+                        <label class="col-sm-3 control-label">{{ lang._('Running Days') }}</label>
+                        <div class="col-sm-3"><input type="number" min="1" max="365" id="ar_days" class="form-control input-sm" value="15"/></div>
+                    </div>
+                    <div class="form-group">
+                        <label class="col-sm-3 control-label">{{ lang._('Reboot Window (Start – End)') }}</label>
+                        <div class="col-sm-6 form-inline">
+                            <input type="time" id="ar_start" class="form-control input-sm" value="02:00"/>
+                            &nbsp;–&nbsp;
+                            <input type="time" id="ar_end" class="form-control input-sm" value="05:30"/>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="col-sm-3 control-label">{{ lang._('Only Reboot When Traffic Idle') }}</label>
+                        <div class="col-sm-6"><input type="checkbox" id="ar_traffic"/></div>
+                    </div>
+                    <div class="form-group">
+                        <div class="col-sm-offset-3 col-sm-6">
+                            <button id="btn_save_autoreboot" class="btn btn-primary btn-sm" type="button">
+                                <i class="fa fa-save"></i> {{ lang._('Apply Auto-Reboot to ONT') }}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="panel panel-default">
+            <div class="panel-heading"><strong>{{ lang._('ONT Maintenance') }}</strong></div>
+            <div class="panel-body">
+                <button class="btn btn-default btn-sm btn-led" data-state="on" type="button">
+                    <i class="fa fa-lightbulb-o"></i> {{ lang._('LEDs On') }}
+                </button>
+                <button class="btn btn-default btn-sm btn-led" data-state="off" type="button">
+                    <i class="fa fa-moon-o"></i> {{ lang._('LEDs Off') }}
+                </button>
+                <button id="btn_save_flash" class="btn btn-default btn-sm" type="button">
+                    <i class="fa fa-hdd-o"></i> {{ lang._('Save ONT Config to Flash') }}
+                </button>
+            </div>
+        </div>
+    </div>
+
     <div id="tab_logs" class="tab-pane fade" style="padding: 15px;">
         <div class="form-inline" style="margin-bottom: 10px;">
             <input type="text" id="log_filter" class="form-control input-sm" placeholder="{{ lang._('Filter log lines...') }}" style="width: 280px;"/>
             <button id="btn_load_logs" class="btn btn-primary btn-sm" type="button">
                 <i class="fa fa-refresh"></i> {{ lang._('Reload Logs') }}
             </button>
+            <a href="/ui/diagnostics/log/huaweifibremodem/latest" class="btn btn-default btn-sm">
+                <i class="fa fa-file-text-o"></i> {{ lang._('OPNsense Syslog Alerts') }}
+            </a>
         </div>
         <pre id="modem_logs_pre" style="max-height: 520px; overflow: auto; font-size: 12px;">{{ lang._('Click Reload Logs to fetch user logs from the ONT.') }}</pre>
     </div>

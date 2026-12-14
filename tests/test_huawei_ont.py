@@ -188,6 +188,34 @@ class HuaweiOntParserTests(unittest.TestCase):
             if os.path.exists(state_path):
                 os.unlink(state_path)
 
+    def test_autoreboot_and_health_summary(self):
+        html = 'new stEnableReboot("InternetGatewayDevice.X_HW_AutoReboot","1","15","120","330","30","1000","1")'
+        ar = huawei_ont.parse_autoreboot_page(html)
+        self.assertTrue(ar["supported"])
+        self.assertTrue(ar["enabled"])
+        self.assertEqual(ar["running_days"], 15)
+        self.assertEqual(ar["start_time"], "02:00")
+        self.assertEqual(ar["end_time"], "05:30")
+        self.assertTrue(ar["enable_traffic"])
+
+        healthy = huawei_ont.build_health_summary({
+            "ok": True,
+            "timestamp": 1234,
+            "device": {"model": "HX8140Ts", "pon_state": "O5"},
+            "optical": {"rx_status": "ok", "tx_status": "ok", "temp_status": "ok"},
+        })
+        self.assertTrue(healthy["healthy"])
+        self.assertEqual(healthy["issues"], [])
+
+        unhealthy = huawei_ont.build_health_summary({
+            "ok": True,
+            "timestamp": 1234,
+            "device": {"model": "HX8140Ts", "pon_state": "O3"},
+            "optical": {"rx_status": "crit", "rx_power_dbm": -31.0, "tx_status": "ok", "temp_status": "ok"},
+        })
+        self.assertFalse(unhealthy["healthy"])
+        self.assertEqual(len(unhealthy["issues"]), 2)
+
     def test_prometheus_metrics(self):
         status = {
             "ok": True,

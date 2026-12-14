@@ -43,6 +43,7 @@ class SettingsController extends ApiMutableModelControllerBase
             $backend = new Backend();
             $backend->configdRun('template reload OPNsense/HuaweiFibreModem');
             @chmod('/usr/local/etc/huawei-fibre-modem/config.json', 0600);
+            @unlink('/var/run/huawei_fibre_modem_cache.json');
         }
         return $result;
     }

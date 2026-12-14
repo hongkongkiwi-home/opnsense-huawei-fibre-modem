@@ -53,6 +53,12 @@ class ServiceController extends ApiControllerBase
         return $this->decodeJsonOutput((string)$backend->configdRun($action));
     }
 
+    public function healthAction()
+    {
+        $backend = new Backend();
+        return $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem health'));
+    }
+
     public function testAction()
     {
         if (!$this->request->isPost()) {
@@ -99,6 +105,36 @@ class ServiceController extends ApiControllerBase
         }
         $backend = new Backend();
         return $this->decodeJsonOutput((string)$backend->configdpRun('huaweifibremodem led', [$state]));
+    }
+
+    public function saveConfigAction()
+    {
+        if (!$this->request->isPost()) {
+            return ['ok' => false, 'error' => 'POST required'];
+        }
+        $backend = new Backend();
+        return $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem save_config'));
+    }
+
+    public function autoRebootAction()
+    {
+        if (!$this->request->isPost()) {
+            return ['ok' => false, 'error' => 'POST required'];
+        }
+        $body = json_decode($this->request->getRawBody(), true);
+        if (!is_array($body)) {
+            $body = $this->request->getPost();
+        }
+        $enabled = !empty($body['enabled']) ? '1' : '0';
+        $days = max(1, min(365, (int)($body['running_days'] ?? 15)));
+        $startMin = max(0, min(1439, (int)($body['start_minutes'] ?? 120)));
+        $endMin = max(0, min(1439, (int)($body['end_minutes'] ?? 330)));
+        $traffic = !empty($body['enable_traffic']) ? '1' : '0';
+        $backend = new Backend();
+        return $this->decodeJsonOutput((string)$backend->configdpRun(
+            'huaweifibremodem set_autoreboot',
+            [$enabled, (string)$days, (string)$startMin, (string)$endMin, $traffic]
+        ));
     }
 
     public function rebootAction()

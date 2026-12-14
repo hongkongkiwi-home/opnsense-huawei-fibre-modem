@@ -392,6 +392,75 @@ def parse_userlog_page(html: str) -> List[str]:
     return [line for line in raw.splitlines() if line.strip()]
 
 
+def minutes_to_hhmm(mins: Optional[int]) -> str:
+    if mins is None or mins < 0:
+        return "00:00"
+    h, m = divmod(int(mins) % 1440, 60)
+    return f"{h:02d}:{m:02d}"
+
+
+def parse_autoreboot_page(html: str) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "supported": False,
+        "enabled": False,
+        "running_days": 15,
+        "start_minutes": 120,
+        "end_minutes": 330,
+        "start_time": "02:00",
+        "end_time": "05:30",
+        "traffic_keep_time": 30,
+        "traffic_limit": 1000,
+        "enable_traffic": True,
+    }
+    m = re.search(r"new\s+stEnableReboot\(([^\)]+)\)", html)
+    if not m:
+        return out
+    args = parse_js_args(m.group(1))
+    if len(args) >= 8:
+        out["supported"] = True
+        out["enabled"] = args[1] == "1"
+        out["running_days"] = to_int(args[2]) or 15
+        out["start_minutes"] = to_int(args[3]) if to_int(args[3]) is not None else 120
+        out["end_minutes"] = to_int(args[4]) if to_int(args[4]) is not None else 330
+        out["start_time"] = minutes_to_hhmm(out["start_minutes"])
+        out["end_time"] = minutes_to_hhmm(out["end_minutes"])
+        out["traffic_keep_time"] = to_int(args[5]) or 30
+        out["traffic_limit"] = to_int(args[6]) or 1000
+        out["enable_traffic"] = args[7] == "1"
+    return out
+
+
+def build_health_summary(status: Dict[str, Any]) -> Dict[str, Any]:
+    if not status.get("ok"):
+        return {
+            "ok": False,
+            "healthy": False,
+            "issues": [status.get("error", "Modem unreachable")],
+        }
+    dev = status.get("device", {})
+    opt = status.get("optical", {})
+    issues: List[str] = []
+    if dev.get("pon_state") != "O5":
+        issues.append(f"PON state is {dev.get('pon_state')} (expected O5)")
+    if opt.get("rx_status") in ("warn", "crit"):
+        issues.append(f"Rx power {opt.get('rx_power_dbm')} dBm ({opt.get('rx_status')})")
+    if opt.get("tx_status") in ("warn", "crit"):
+        issues.append(f"Tx power {opt.get('tx_power_dbm')} dBm ({opt.get('tx_status')})")
+    if opt.get("temp_status") in ("warn", "crit"):
+        issues.append(f"Temperature {opt.get('temperature_c')} C ({opt.get('temp_status')})")
+    return {
+        "ok": True,
+        "healthy": len(issues) == 0,
+        "timestamp": status.get("timestamp"),
+        "model": dev.get("model"),
+        "pon_state": dev.get("pon_state"),
+        "rx_status": opt.get("rx_status"),
+        "tx_status": opt.get("tx_status"),
+        "temp_status": opt.get("temp_status"),
+        "issues": issues,
+    }
+
+
 def emit_syslog(priority: str, message: str) -> None:
     """Log alert to OPNsense syslog under tag huaweifibremodem."""
     try:
@@ -638,6 +707,12 @@ class HuaweiONTClient:
         except Exception:
             led = {"switch_mode": None, "mode_text": "unknown", "enabled": None}
 
+        try:
+            reb_html = self._request("/html/ssmp/reboot/reboot.asp")
+            auto_reboot = parse_autoreboot_page(reb_html)
+        except Exception:
+            auto_reboot = {"supported": False}
+
         optical = parse_optic_page(optic_html)
         optical["temp_warn_c"] = temp_warn_c
         optical["temp_crit_c"] = temp_crit_c
@@ -652,6 +727,7 @@ class HuaweiONTClient:
             "optical": optical,
             "ports": parse_eth_page(eth_html),
             "led": led,
+            "auto_reboot": auto_reboot,
         }
 
     def fetch_logs(self) -> Dict[str, Any]:
@@ -673,6 +749,47 @@ class HuaweiONTClient:
             data={"x.X_HW_LedSwitch": val, "x.X_HW_Token": tok},
         )
         return {"ok": True, "led_enabled": enable}
+
+    def save_config(self) -> Dict[str, Any]:
+        html = self._request("/html/ssmp/cfgfile/cfgfileroot.asp")
+        tok = self._get_page_token(html)
+        self._request(
+            "/html/ssmp/cfgfile/set.cgi?x=InternetGatewayDevice.X_HW_DEBUG.SSP.DBSave&RequestFile=html/ssmp/cfgfile/cfgfileroot.asp",
+            data={"x.X_HW_Token": tok},
+        )
+        return {"ok": True, "message": "Modem configuration saved to flash."}
+
+    def set_autoreboot(self, enabled: bool, running_days: int, start_min: int, end_min: int, enable_traffic: bool) -> Dict[str, Any]:
+        html = self._request("/html/ssmp/reboot/reboot.asp")
+        tok = self._get_page_token(html)
+        days = max(1, min(int(running_days), 365))
+        smin = max(0, min(int(start_min), 1439))
+        emin = max(0, min(int(end_min), 1439))
+        payload = {
+            "x.Enable": "1" if enabled else "0",
+            "x.DelayMode": "none",
+            "x.RunningDays": str(days),
+            "x.RebootStartTime": str(smin),
+            "x.RebootEndTime": str(emin),
+            "x.EnableTraffic": "1" if enable_traffic else "0",
+            "x.X_HW_Token": tok,
+        }
+        self._request(
+            "/html/ssmp/reboot/set.cgi?x=InternetGatewayDevice.X_HW_AutoReboot&RequestFile=html/ssmp/reboot/reboot.asp",
+            data=payload,
+        )
+        return {
+            "ok": True,
+            "auto_reboot": {
+                "enabled": enabled,
+                "running_days": days,
+                "start_minutes": smin,
+                "end_minutes": emin,
+                "start_time": minutes_to_hhmm(smin),
+                "end_time": minutes_to_hhmm(emin),
+                "enable_traffic": enable_traffic,
+            },
+        }
 
     def reboot(self) -> Dict[str, Any]:
         html = self._request("/html/ssmp/cfgfile/cfgfileroot.asp")
@@ -792,8 +909,11 @@ def run_with_lock(lock_path: str, fn):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Huawei ONT client for OPNsense")
-    parser.add_argument("command", choices=["status", "test", "logs", "led", "reboot", "metrics", "history", "clear-history"])
-    parser.add_argument("arg", nargs="?", help="Optional argument (e.g. on|off for led)")
+    parser.add_argument(
+        "command",
+        choices=["status", "health", "test", "logs", "led", "save-config", "set-autoreboot", "reboot", "metrics", "history", "clear-history"],
+    )
+    parser.add_argument("args", nargs="*", help="Optional positional arguments")
     parser.add_argument("--config", default=DEFAULT_CONFIG_PATH)
     parser.add_argument("--cache", default=DEFAULT_CACHE_PATH)
     parser.add_argument("--lock", default=DEFAULT_LOCK_PATH)
@@ -828,10 +948,10 @@ def main() -> int:
 
     def execute() -> Any:
         ttl = int(cfg.get("cache_ttl", 30))
-        if args.command in ("status", "metrics") and not args.force:
+        if args.command in ("status", "metrics", "health") and not args.force:
             cached = read_cache(args.cache, ttl)
             if cached is not None:
-                return cached
+                return build_health_summary(cached) if args.command == "health" else cached
 
         client = HuaweiONTClient(
             base_url=cfg.get("modem_url", "http://192.168.100.1"),
@@ -845,12 +965,12 @@ def main() -> int:
         temp_crit = float(cfg.get("temp_crit_c", 70))
         try:
             client.login()
-            if args.command in ("status", "metrics"):
+            if args.command in ("status", "metrics", "health"):
                 res = client.fetch_status(temp_warn, temp_crit)
                 write_cache(args.cache, res)
                 append_history(res, args.history)
                 check_and_emit_alerts(res, cfg)
-                return res
+                return build_health_summary(res) if args.command == "health" else res
             if args.command == "test":
                 st = client.fetch_status(temp_warn, temp_crit)
                 write_cache(args.cache, st)
@@ -867,9 +987,25 @@ def main() -> int:
             if args.command == "logs":
                 return client.fetch_logs()
             if args.command == "led":
-                if args.arg not in ("on", "off"):
+                state = args.args[0] if args.args else ""
+                if state not in ("on", "off"):
                     return {"ok": False, "error": "Expected 'on' or 'off' for led command."}
-                res = client.set_led(args.arg == "on")
+                res = client.set_led(state == "on")
+                if os.path.exists(args.cache):
+                    os.unlink(args.cache)
+                return res
+            if args.command == "save-config":
+                return client.save_config()
+            if args.command == "set-autoreboot":
+                if len(args.args) < 5:
+                    return {"ok": False, "error": "Expected: <0|1> <days> <start_min> <end_min> <enable_traffic 0|1>"}
+                res = client.set_autoreboot(
+                    enabled=args.args[0] == "1",
+                    running_days=int(args.args[1]),
+                    start_min=int(args.args[2]),
+                    end_min=int(args.args[3]),
+                    enable_traffic=args.args[4] == "1",
+                )
                 if os.path.exists(args.cache):
                     os.unlink(args.cache)
                 return res
@@ -879,7 +1015,8 @@ def main() -> int:
                     os.unlink(args.cache)
                 return res
         except Exception as exc:
-            return {"ok": False, "error": str(exc), "timestamp": int(time.time())}
+            err = {"ok": False, "error": str(exc), "timestamp": int(time.time())}
+            return build_health_summary(err) if args.command == "health" else err
         finally:
             client.logout()
 
