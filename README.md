@@ -36,9 +36,27 @@ Package name: `os-huawei-fibre-modem` (plugin directory
   and one-click diagnostics JSON export.
 - **Signal history & syslog health alerts**: records a rolling history of
   optical Rx/Tx power and transceiver temperature (rendered as min/avg/max
-  stats + SVG sparklines in the GUI) and emits deduplicated OPNsense syslog
-  alerts (`huaweifibremodem` facility) when PON leaves `O5`, optical power
-  degrades, or transceiver temperature exceeds configurable thresholds.
+  stats + SVG sparklines and full-size trend charts in the GUI) plus per-port
+  byte counters (from which per-port and aggregate **throughput rates** are
+  derived and charted), with CSV/JSON export of the whole series. Emits
+  deduplicated OPNsense syslog alerts (`huaweifibremodem` facility) when PON
+  leaves `O5`, **LOS (loss of signal) alarms**, optical Rx power crosses the
+  configurable warn/critical dBm thresholds, or transceiver temperature
+  exceeds configurable thresholds. History retention (sample count) and
+  minimum sample interval are configurable per plugin settings.
+- **Multiple ONT instances**: the modem configured on the main Settings form
+  is the primary instance; add more modems (second line, lab unit) under
+  *Additional Modems*. Each has its own credentials, thresholds and alerting.
+  The Status page gets an instance selector; Prometheus metrics carry an
+  `ont="<name>"` label per instance; syslog alerts are tagged with the
+  instance name; per-instance cache/history/alert-state files live alongside
+  the primary ones.
+- **Router-mode extras**: read-only WiFi status (SSID / channel / auth /
+  associated client count) and IPv6 addresses & prefixes in the WAN
+  connection table for router-mode models.
+- **Warm ONT sessions**: telemetry polls reuse the ONT web session between
+  runs (240 s) instead of a full login/logout cycle per scrape, halving
+  session churn; a stale session falls back to a fresh login automatically.
 - **Safe session & credential handling**: credentials are configured in the
   OPNsense GUI (never hardcoded), stored in OPNsense `config.xml`, and
   rendered to `/usr/local/etc/huawei-fibre-modem/config.json`. Includes
@@ -97,6 +115,50 @@ reach `http://192.168.100.1`.
    or add any of the four **Huawei Fibre Modem** widgets to your OPNsense
    Dashboard.
 
+## Alerts & Notifications
+
+Health alerts are always emitted to the OPNsense **system log** with facility
+`huaweifibremodem` (visible under **Reporting → Log Files → Huawei Fibre Modem**
+or via the plugin's *Log File* menu). They fire on PON leaving `O5`, LOS
+(loss-of-signal) alarms, optical Rx power crossing the configurable
+`Rx Power Warning / Critical (dBm)` thresholds, and transceiver temperature
+crossing the configured °C thresholds. Each alert is deduplicated (only state
+changes are logged) and tagged with the modem instance name when more than one
+modem is configured.
+
+To turn alerts into **email / UI notifications** without external log tooling,
+use OPNsense's built-in **Monit** (System → Monit): point a check at the
+plugin's health command, which exits non-zero when the modem is unhealthy
+(add `--exit-code` for explicit behavior in scripts):
+
+```
+check program huaweifibremodem-health with path
+    "/usr/local/bin/huawei-fibre-modem health --exit-code"
+    every 3 cycles
+    if status != 0 then alert
+```
+
+or watch the facility log for alarm lines:
+
+```
+check file huaweifibremodem-log with path "/var/log/huaweifibremodem/latest"
+    if match "LOS|critical|Optical" then alert
+```
+
+Configure the alert recipient under **System → Monit → Notifications**
+(Monit alerts go through the standard mail setup). Prometheus users can alert
+on `huawei_ont_pon_registered`, `huawei_ont_los_active` and the power/temperature
+gauges instead.
+
+## Scheduled Self-Diagnosis
+
+The one-click ONT self-diagnosis is exposed to cron: create a job in
+**System → Settings → Cron** and pick *Run Huawei Fibre Modem one-click
+self-diagnosis* as the command. A nightly run records the result in the
+system log (facility `huaweifibremodem`), where the Monit `check file` rule
+above (or the Log File page) will surface any failing check. The JSON result
+is also always available via `/api/huaweifibremodem/service/diagnose`.
+
 ## API Endpoints
 
 All endpoints require standard OPNsense API authentication and the
@@ -109,8 +171,8 @@ password or auto-reboot control:
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/api/huaweifibremodem/service/status` | Cached JSON telemetry (`?force=1` bypasses cache) |
-| `GET` | `/api/huaweifibremodem/service/health` | Compact healthcheck summary (`healthy: true\|false`, `issues`) |
+| `GET` | `/api/huaweifibremodem/service/status` | Cached JSON telemetry (`?force=1` bypasses cache; `?instance=<name>` targets an additional modem) |
+| `GET` | `/api/huaweifibremodem/service/health` | Compact healthcheck summary (`healthy: true\|false`, `issues`; `?instance=<name>`) |
 | `GET` | `/api/huaweifibremodem/service/history` | Rolling optical power & temperature history + min/avg/max |
 | `POST` | `/api/huaweifibremodem/service/clearHistory` | Clear recorded signal history |
 | `POST` | `/api/huaweifibremodem/service/test` | Verify login and return summary + latency |

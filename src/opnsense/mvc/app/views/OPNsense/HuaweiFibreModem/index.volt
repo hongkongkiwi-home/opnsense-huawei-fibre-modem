@@ -45,6 +45,59 @@ $(document).ready(function() {
             '</svg>';
     }
 
+    function renderBigChart(values, color, width, height) {
+        const nums = values.filter(v => v !== null && v !== undefined && !isNaN(v));
+        if (nums.length < 2) {
+            return '<span class="text-muted">{{ lang._("Collect at least 2 samples to render trend.") }}</span>';
+        }
+        const min = Math.min.apply(null, nums);
+        const max = Math.max.apply(null, nums);
+        const span = (max - min) || 1;
+        const pad = 10;
+        const pts = nums.map((v, i) => {
+            const x = pad + (i / (nums.length - 1)) * (width - pad * 2);
+            const y = height - pad - ((v - min) / span) * (height - pad * 2);
+            return x.toFixed(1) + ',' + y.toFixed(1);
+        }).join(' ');
+        const area = pad + ',' + (height - pad) + ' ' + pts + ' ' + (width - pad) + ',' + (height - pad);
+        return '<svg width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height + '">' +
+            '<polygon fill="' + color + '" fill-opacity="0.08" points="' + area + '"/>' +
+            '<polyline fill="none" stroke="' + color + '" stroke-width="1.5" points="' + pts + '"/>' +
+            '<text x="' + pad + '" y="12" font-size="10" fill="#999">' + max.toFixed(2) + '</text>' +
+            '<text x="' + pad + '" y="' + (height - 3) + '" font-size="10" fill="#999">' + min.toFixed(2) + '</text>' +
+            '</svg>';
+    }
+
+    let lastHistoryData = null;
+
+    function triggerDownload(blob, filename) {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function() { URL.revokeObjectURL(a.href); a.remove(); }, 100);
+    }
+
+    function downloadHistory(format) {
+        if (!lastHistoryData) return;
+        if (format === 'json') {
+            triggerDownload(new Blob([JSON.stringify(lastHistoryData, null, 2)], {type: 'application/json'}), 'huawei-fibre-modem-history.json');
+            return;
+        }
+        const entries = lastHistoryData.entries || [];
+        const portNames = [...new Set(entries.flatMap(e => Object.keys(e.ports || {})))];
+        const header = ['timestamp', 'pon_state', 'rx_power_dbm', 'tx_power_dbm', 'temperature_c', 'voltage_v', 'bias_ma', 'cpu_percent', 'memory_percent',
+            ...portNames.flatMap(n => [n + '_rx_bytes', n + '_tx_bytes'])];
+        const lines = [header.join(',')];
+        entries.forEach(e => {
+            const row = [e.timestamp, e.pon_state, e.rx_power_dbm ?? '', e.tx_power_dbm ?? '', e.temperature_c ?? '', e.voltage_v ?? '', e.bias_ma ?? '', e.cpu_percent ?? '', e.memory_percent ?? ''];
+            portNames.forEach(n => { const s = (e.ports || {})[n] || {}; row.push(s.rx_bytes ?? '', s.tx_bytes ?? ''); });
+            lines.push(row.map(v => { const s = String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(','));
+        });
+        triggerDownload(new Blob([lines.join('\n')], {type: 'text/csv'}), 'huawei-fibre-modem-history.csv');
+    }
+
     function renderStatus(data) {
         lastStatusPayload = data;
         if (!data || !data.ok) {
@@ -176,8 +229,23 @@ $(document).ready(function() {
 
         const wans = prov.wan_connections || [];
         $('#prov_wan_table tbody').html(wans.length
-            ? wans.map(w => '<tr><td>' + escapeHtml(w.conn_type) + '</td><td>' + escapeHtml(w.mode || '-') + '</td><td>' + escapeHtml(w.status || '-') + '</td><td><code>' + escapeHtml(w.ip_address || '-') + '</code></td><td>' + escapeHtml(w.vlan_id || '-') + '</td><td>' + escapeHtml(w.service_list || '-') + '</td></tr>').join('')
-            : '<tr><td colspan="6" class="text-muted">{{ lang._("Transparent L2 bridge mode (no L3 WAN connections configured on ONT).") }}</td></tr>');
+            ? wans.map(w => {
+                const v6 = (w.ipv6_address || '-') + (w.ipv6_prefix ? ' <small class="text-muted">(' + escapeHtml(w.ipv6_prefix) + ')</small>' : '');
+                return '<tr><td>' + escapeHtml(w.conn_type) + '</td><td>' + escapeHtml(w.mode || '-') + '</td><td>' + escapeHtml(w.status || '-') + '</td><td><code>' + escapeHtml(w.ip_address || '-') + '</code></td><td><code>' + v6 + '</code></td><td>' + escapeHtml(w.vlan_id || '-') + '</td><td>' + escapeHtml(w.service_list || '-') + '</td></tr>';
+            }).join('')
+            : '<tr><td colspan="7" class="text-muted">{{ lang._("Transparent L2 bridge mode (no L3 WAN connections configured on ONT).") }}</td></tr>');
+
+        const wf = data.wifi || {};
+        if (wf.supported) {
+            $('#prov_wifi_heading, #prov_wifi_summary, #prov_wifi_table').show();
+            const nClients = wf.client_count !== null && wf.client_count !== undefined ? wf.client_count : '-';
+            $('#prov_wifi_summary').html('{{ lang._("Associated WLAN clients:") }} <b>' + escapeHtml(String(nClients)) + '</b>');
+            $('#prov_wifi_table tbody').html((wf.networks || []).map(n =>
+                '<tr><td>' + escapeHtml(n.ssid) + '</td><td>' + escapeHtml(n.channel || '-') + '</td><td>' + escapeHtml(n.auth_mode || '-') + '</td><td>' + (n.enabled ? '<span class="label label-success">Up</span>' : '<span class="label label-default">Disabled</span>') + '</td></tr>'
+            ).join(''));
+        } else {
+            $('#prov_wifi_heading, #prov_wifi_summary, #prov_wifi_table').hide();
+        }
 
         const clients = prov.lan_clients || [];
         $('#prov_clients_table tbody').html(clients.length
@@ -217,14 +285,39 @@ $(document).ready(function() {
     function loadHistory() {
         ajaxGet('/api/huaweifibremodem/service/history', {}, function(data) {
             if (!data || !data.ok) return;
+            lastHistoryData = data;
             const entries = data.entries || [];
             const sum = data.summary || {};
             const fmtStat = (s, unit) => s && s.min !== null ? (s.min + ' / ' + s.avg + ' / ' + s.max + ' ' + unit) : '-';
             $('#hist_rx_stat').text(fmtStat(sum.rx_power_dbm, 'dBm'));
             $('#hist_tx_stat').text(fmtStat(sum.tx_power_dbm, 'dBm'));
             $('#hist_temp_stat').text(fmtStat(sum.temperature_c, '°C'));
+            const thr = sum.throughput_mbps || {};
+            $('#hist_rxrate_stat').text(fmtStat(thr.rx, 'Mbps'));
+            $('#hist_txrate_stat').text(fmtStat(thr.tx, 'Mbps'));
             $('#hist_rx_spark').html(renderSparkline(entries.map(e => e.rx_power_dbm), '#337ab7', 260, 42));
             $('#hist_temp_spark').html(renderSparkline(entries.map(e => e.temperature_c), '#d9534f', 260, 42));
+            $('#hist_rx_chart').html(renderBigChart(entries.map(e => e.rx_power_dbm), '#337ab7', 520, 140));
+
+            // Client-side aggregate throughput series (rate between recorded
+            // counter samples, summed across all ports).
+            const te = entries.filter(e => e.ports && Object.keys(e.ports).length);
+            const rateSeries = [];
+            for (let i = 1; i < te.length; i++) {
+                const dt = te[i].timestamp - te[i - 1].timestamp;
+                if (dt < 1) continue;
+                let dr = 0, dtb = 0, seen = false;
+                Object.keys(te[i].ports).forEach(n => {
+                    const prev = (te[i - 1].ports || {})[n];
+                    if (prev && te[i].ports[n].rx_bytes >= prev.rx_bytes) {
+                        dr += te[i].ports[n].rx_bytes - prev.rx_bytes;
+                        dtb += Math.max(0, te[i].ports[n].tx_bytes - prev.tx_bytes);
+                        seen = true;
+                    }
+                });
+                if (seen) rateSeries.push({rx: dr * 8 / dt / 1e6, tx: dtb * 8 / dt / 1e6});
+            }
+            $('#hist_thru_chart').html(renderBigChart(rateSeries.map(r => r.rx), '#5cb85c', 520, 140));
 
             if (entries.length === 0) {
                 $('#history_table tbody').html('<tr><td colspan="7" class="text-muted">{{ lang._("No history samples recorded yet. Add a Cron job or refresh periodically.") }}</td></tr>');
@@ -316,6 +409,8 @@ $(document).ready(function() {
             }
         });
     });
+    $('#btn_download_csv').click(function() { downloadHistory('csv'); });
+    $('#btn_download_json').click(function() { downloadHistory('json'); });
     $('#log_filter').on('input', renderLogs);
     $('#logs_show_login').change(function() { loadLogs(); });
 
@@ -530,11 +625,13 @@ $(document).ready(function() {
     });
 
     $('a[href="#tab_history"]').on('shown.bs.tab', function() { loadHistory(); });
+    $('a[href="#tab_ports"]').on('shown.bs.tab', function() { loadHistory(); });
     $('a[href="#tab_logs"]').on('shown.bs.tab', function() {
         if (cachedLogs.length === 0) loadLogs();
     });
 
     loadStatus(false);
+    loadInstanceList();
 });
 </script>
 
@@ -626,11 +723,19 @@ $(document).ready(function() {
             <div class="pull-left text-muted" style="line-height: 30px;">
                 {{ lang._('Min / Avg / Max — Rx:') }} <b id="hist_rx_stat">-</b> &nbsp;|&nbsp;
                 {{ lang._('Tx:') }} <b id="hist_tx_stat">-</b> &nbsp;|&nbsp;
-                {{ lang._('Temp:') }} <b id="hist_temp_stat">-</b>
+                {{ lang._('Temp:') }} <b id="hist_temp_stat">-</b> &nbsp;|&nbsp;
+                {{ lang._('Rx Rate:') }} <b id="hist_rxrate_stat">-</b> &nbsp;|&nbsp;
+                {{ lang._('Tx Rate:') }} <b id="hist_txrate_stat">-</b>
             </div>
             <div class="pull-right">
                 <button id="btn_load_history" class="btn btn-primary btn-sm" type="button">
                     <i class="fa fa-refresh"></i> {{ lang._('Reload History') }}
+                </button>
+                <button id="btn_download_csv" class="btn btn-default btn-sm" type="button">
+                    <i class="fa fa-file-text-o"></i> {{ lang._('CSV') }}
+                </button>
+                <button id="btn_download_json" class="btn btn-default btn-sm" type="button">
+                    <i class="fa fa-file-code-o"></i> {{ lang._('JSON') }}
                 </button>
                 <button id="btn_clear_history" class="btn btn-default btn-sm" type="button">
                     <i class="fa fa-trash"></i> {{ lang._('Clear History') }}
@@ -645,6 +750,16 @@ $(document).ready(function() {
             <div class="col-md-6">
                 <small class="text-muted">{{ lang._('Transceiver Temperature Trend (°C)') }}</small>
                 <div id="hist_temp_spark"></div>
+            </div>
+        </div>
+        <div class="row" style="margin-bottom: 12px;">
+            <div class="col-md-6">
+                <small class="text-muted">{{ lang._('Rx Optical Power (dBm)') }}</small>
+                <div id="hist_rx_chart"></div>
+            </div>
+            <div class="col-md-6">
+                <small class="text-muted">{{ lang._('Aggregate Ethernet Throughput Rx (Mbps)') }}</small>
+                <div id="hist_thru_chart"></div>
             </div>
         </div>
         <table id="history_table" class="table table-striped table-condensed">
@@ -693,13 +808,19 @@ $(document).ready(function() {
                 </table>
                 <h4>{{ lang._('WAN Connections (Router / Bridge Mode)') }}</h4>
                 <table id="prov_wan_table" class="table table-striped table-condensed">
-                    <thead><tr><th>{{ lang._('Type') }}</th><th>{{ lang._('Mode') }}</th><th>{{ lang._('Status') }}</th><th>{{ lang._('IP Address') }}</th><th>{{ lang._('VLAN') }}</th><th>{{ lang._('Service') }}</th></tr></thead>
-                    <tbody><tr><td colspan="6" class="text-muted">{{ lang._('Loading...') }}</td></tr></tbody>
+                    <thead><tr><th>{{ lang._('Type') }}</th><th>{{ lang._('Mode') }}</th><th>{{ lang._('Status') }}</th><th>{{ lang._('IP Address') }}</th><th>{{ lang._('IPv6') }}</th><th>{{ lang._('VLAN') }}</th><th>{{ lang._('Service') }}</th></tr></thead>
+                    <tbody><tr><td colspan="7" class="text-muted">{{ lang._('Loading...') }}</td></tr></tbody>
                 </table>
                 <h4>{{ lang._('Connected LAN Clients (Router Mode)') }}</h4>
                 <table id="prov_clients_table" class="table table-striped table-condensed">
                     <thead><tr><th>{{ lang._('Hostname') }}</th><th>{{ lang._('IP Address') }}</th><th>{{ lang._('MAC Address') }}</th><th>{{ lang._('Port') }}</th><th>{{ lang._('Status') }}</th></tr></thead>
                     <tbody><tr><td colspan="5" class="text-muted">{{ lang._('Loading...') }}</td></tr></tbody>
+                </table>
+                <h4 id="prov_wifi_heading" style="display:none;">{{ lang._('Wireless (Router-Mode Models)') }}</h4>
+                <div id="prov_wifi_summary" style="display:none; padding: 6px 0;">-</div>
+                <table id="prov_wifi_table" class="table table-striped table-condensed" style="display:none;">
+                    <thead><tr><th>{{ lang._('SSID') }}</th><th>{{ lang._('Channel') }}</th><th>{{ lang._('Auth') }}</th><th>{{ lang._('Status') }}</th></tr></thead>
+                    <tbody></tbody>
                 </table>
             </div>
         </div>
