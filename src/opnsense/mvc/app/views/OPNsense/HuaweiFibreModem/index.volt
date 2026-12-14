@@ -81,10 +81,13 @@ $(document).ready(function() {
 
         const rxText = opt.rx_power_dbm !== null ? opt.rx_power_dbm + ' dBm' : '-';
         const txText = opt.tx_power_dbm !== null ? opt.tx_power_dbm + ' dBm' : '-';
-        const tempStatus = opt.temp_status || (opt.temperature_c > 70 ? 'crit' : (opt.temperature_c > 60 ? 'warn' : 'ok'));
+        const tempStatus = opt.temp_status || (opt.temperature_c >= opt.temp_crit_c ? 'crit' : (opt.temperature_c >= opt.temp_warn_c ? 'warn' : 'ok'));
         const tempBadge = opt.temperature_c !== null
             ? healthBadge(tempStatus, opt.temperature_c + ' °C')
             : '-';
+        const losBadge = opt.los_status === 1
+            ? '<span class="label label-danger">LOS alarm</span>'
+            : (opt.los_status === 0 ? '<span class="label label-success">OK</span>' : '-');
 
         $('#optical_table tbody').html([
             ['{{ lang._("Rx Optical Power") }}', healthBadge(opt.rx_status, rxText) + ' <small class="text-muted">(' + escapeHtml(opt.rx_ref || '-') + ')</small>'],
@@ -92,6 +95,7 @@ $(document).ready(function() {
             ['{{ lang._("Transceiver Temp") }}', tempBadge],
             ['{{ lang._("Supply Voltage") }}', opt.voltage_v !== null ? escapeHtml(opt.voltage_v + ' V (' + opt.voltage_mv + ' mV)') : '-'],
             ['{{ lang._("Laser Bias Current") }}', opt.bias_ma !== null ? escapeHtml(opt.bias_ma + ' mA') : '-'],
+            ['{{ lang._("Signal Loss (LOS)") }}', losBadge + (opt.max_distance_km !== null && opt.max_distance_km !== undefined ? ' <small class="text-muted">' + escapeHtml(opt.max_distance_km + ' km max') + '</small>' : '')],
             ['{{ lang._("Wavelengths (Tx / Rx)") }}', escapeHtml((opt.tx_wavelength_nm || '-') + ' nm / ' + (opt.rx_wavelength_nm || '-') + ' nm')],
             ['{{ lang._("Module Vendor / SN") }}', escapeHtml((opt.vendor_name || '-') + ' / ' + (opt.vendor_sn || '-'))],
             ['{{ lang._("OLT Class / Tx Power") }}', escapeHtml((opt.olt_budget_class || '-') + (opt.olt_tx_power_dbm !== null ? ' (' + opt.olt_tx_power_dbm + ' dBm)' : ''))],

@@ -1,6 +1,6 @@
 [package]
 name = "huawei-fibre-modem"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 description = "Lightweight pure-Rust Huawei EchoLife / OptiXstar ONT client for OPNsense"
 license = "BSD-2-Clause"

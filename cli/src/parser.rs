@@ -178,6 +178,25 @@ pub struct WanConnectionInfo {
     pub ip_address: String,
     pub vlan_id: String,
     pub service_list: String,
+    #[serde(default)]
+    pub ipv6_address: String,
+    #[serde(default)]
+    pub ipv6_prefix: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WifiNetworkInfo {
+    pub ssid: String,
+    pub enabled: bool,
+    pub channel: String,
+    pub auth_mode: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WifiInfo {
+    pub supported: bool,
+    pub client_count: Option<i64>,
+    pub networks: Vec<WifiNetworkInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -212,6 +231,12 @@ pub struct StatusPayload {
     pub led: LedInfo,
     pub auto_reboot: AutoRebootInfo,
     pub provisioning: ProvisioningInfo,
+    /// Name of the modem instance this payload came from ("" for legacy single-modem payloads).
+    #[serde(default)]
+    pub instance: String,
+    /// Wireless status (router-mode ONTs only; empty when unsupported).
+    #[serde(default)]
+    pub wifi: WifiInfo,
 }
 
 pub fn decode_hw_str(value: &str) -> String {
@@ -732,6 +757,14 @@ pub fn parse_voip_page(html: &str, protocol: &str) -> VoipInfo {
     }
 }
 
+fn looks_like_ipv6(s: &str) -> bool {
+    s.len() > 5
+        && s.contains(':')
+        && s.matches(':').count() >= 2
+        && s.chars()
+            .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.' || c == '/')
+}
+
 pub fn parse_wan_list_page(html: &str) -> Vec<WanConnectionInfo> {
     let mut out = Vec::new();
     let re = Regex::new(r"new\s+(WanIP|WanPPP)\(([^)]+)\)").unwrap();
@@ -739,6 +772,22 @@ pub fn parse_wan_list_page(html: &str) -> Vec<WanConnectionInfo> {
         let conn_type = if &cap[1] == "WanPPP" { "PPPoE" } else { "IPoE/Bridge" }.to_string();
         let args = parse_js_args(&cap[2]);
         if args.len() >= 12 && !args[0].is_empty() {
+            // Best-effort IPv6 extraction: scan non-domain args for IPv6-looking tokens
+            // (Huawei wan_list_info.asp exposes v6 addresses/prefixes in the same record).
+            let mut ipv6_address = String::new();
+            let mut ipv6_prefix = String::new();
+            for a in args.iter().skip(1) {
+                if !looks_like_ipv6(a) {
+                    continue;
+                }
+                if a.contains('/') {
+                    if ipv6_prefix.is_empty() {
+                        ipv6_prefix = a.clone();
+                    }
+                } else if ipv6_address.is_empty() {
+                    ipv6_address = a.clone();
+                }
+            }
             out.push(WanConnectionInfo {
                 domain: args[0].clone(),
                 conn_type,
@@ -747,6 +796,8 @@ pub fn parse_wan_list_page(html: &str) -> Vec<WanConnectionInfo> {
                 ip_address: args.get(3).cloned().unwrap_or_default(),
                 vlan_id: args.get(10).cloned().unwrap_or_default(),
                 service_list: args.get(11).cloned().unwrap_or_default(),
+                ipv6_address,
+                ipv6_prefix,
             });
         }
     }
@@ -769,6 +820,68 @@ pub fn parse_lan_clients_page(html: &str) -> Vec<LanClientInfo> {
         }
     }
     out
+}
+
+/// Best-effort WLAN parse from the Huawei WLAN basic-settings pages. Field order
+/// varies by firmware, so identify SSID / channel / auth heuristically instead of
+/// by fixed position. `supported` is only true when at least one SSID was found.
+pub fn parse_wlan_page(html: &str) -> WifiInfo {
+    let mut out = WifiInfo::default();
+    let re = Regex::new(r"new\s+stSSID(?:Info)?\(([^)]+)\)").unwrap();
+    for cap in re.captures_iter(html) {
+        let args = parse_js_args(&cap[1]);
+        if args.len() < 3 || args[0].is_empty() {
+            continue;
+        }
+        let mut ssid = String::new();
+        let mut channel = String::new();
+        let mut auth = String::new();
+        for a in args.iter().skip(2) {
+            if a.is_empty() {
+                continue;
+            }
+            let looks_enum = a.len() <= 24
+                && a.chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == '/')
+                && a.chars().any(|c| c.is_ascii_alphabetic());
+            let looks_numeric = a.chars().all(|c| c.is_ascii_digit());
+            let looks_channel = a.parse::<i64>().map(|v| (1..=196).contains(&v)).unwrap_or(false);
+            if ssid.is_empty() && !looks_enum && !looks_numeric {
+                ssid = a.clone();
+            } else if channel.is_empty() && looks_channel {
+                channel = a.clone();
+            } else if auth.is_empty() && looks_enum {
+                auth = a.clone();
+            }
+        }
+        if ssid.is_empty() {
+            continue;
+        }
+        // Huawei pages usually carry an enable flag right after the domain.
+        let enabled = args.get(1).map(|a| a == "1").unwrap_or(false);
+        out.networks.push(WifiNetworkInfo {
+            ssid,
+            enabled,
+            channel,
+            auth_mode: auth,
+        });
+    }
+    out.supported = !out.networks.is_empty();
+    out
+}
+
+/// Count associated WLAN clients from the wlanhostinfo page (None when the page
+/// is missing or has no host records).
+pub fn parse_wlan_hostinfo_page(html: &str) -> Option<i64> {
+    let n = Regex::new(r"new\s+stWlanHost\(")
+        .unwrap()
+        .find_iter(html)
+        .count();
+    if n > 0 {
+        Some(n as i64)
+    } else {
+        None
+    }
 }
 
 pub fn parse_traceroute_result_page(html: &str) -> serde_json::Value {
@@ -813,7 +926,13 @@ pub fn parse_nslookup_result_page(html: &str) -> serde_json::Value {
             }));
         }
     }
+    let state = answers
+        .first()
+        .and_then(|a| a["status"].as_str())
+        .unwrap_or("Unknown")
+        .to_string();
     serde_json::json!({
+        "state": state,
         "count": answers.len(),
         "answers": answers,
     })
@@ -909,6 +1028,9 @@ pub fn build_health_summary(status: &StatusPayload) -> serde_json::Value {
             status.optical.temperature_c, status.optical.temp_status
         ));
     }
+    if status.optical.los_status == Some(1) {
+        issues.push("LOS (Loss of Signal) alarm active".to_string());
+    }
     serde_json::json!({
         "ok": true,
         "healthy": issues.is_empty(),
@@ -930,47 +1052,57 @@ pub fn format_prometheus_metrics(status: Option<&StatusPayload>) -> String {
     let sn = st.device.serial_number.replace('"', "");
     let labels = format!("model=\"{model}\",serial=\"{sn}\"");
     let mut lines = Vec::new();
-
-    let mut gauge = |name: &str, help: &str, val: f64, extra: Option<&str>| {
+    let mut metric = |typ: &str, name: &str, help: &str, val: f64, extra: Option<&str>| {
         let lbl = match extra {
             Some(e) => format!("{labels},{e}"),
             None => labels.clone(),
         };
         lines.push(format!("# HELP {name} {help}"));
-        lines.push(format!("# TYPE {name} gauge"));
+        lines.push(format!("# TYPE {name} {typ}"));
         lines.push(format!("{name}{{{lbl}}} {val}"));
     };
 
-    gauge("huawei_ont_up", "Whether the Huawei ONT scrape succeeded", 1.0, None);
-    gauge(
+    metric("gauge", "huawei_ont_up", "Whether the Huawei ONT scrape succeeded", 1.0, None);
+    metric("gauge",
         "huawei_ont_pon_registered",
         "Whether ONT is in O5 registered state",
         if st.device.pon_state == "O5" { 1.0 } else { 0.0 },
         None,
     );
     if let Some(v) = st.device.uptime_seconds {
-        gauge("huawei_ont_uptime_seconds", "ONT uptime in seconds", v as f64, None);
+        metric("gauge", "huawei_ont_uptime_seconds", "ONT uptime in seconds", v as f64, None);
     }
     if let Some(v) = st.device.cpu_percent {
-        gauge("huawei_ont_cpu_percent", "ONT CPU utilization percent", v as f64, None);
+        metric("gauge", "huawei_ont_cpu_percent", "ONT CPU utilization percent", v as f64, None);
     }
     if let Some(v) = st.device.memory_percent {
-        gauge("huawei_ont_memory_percent", "ONT memory utilization percent", v as f64, None);
+        metric("gauge", "huawei_ont_memory_percent", "ONT memory utilization percent", v as f64, None);
     }
     if let Some(v) = st.optical.tx_power_dbm {
-        gauge("huawei_ont_optical_tx_power_dbm", "Optical transmit power in dBm", v, None);
+        metric("gauge", "huawei_ont_optical_tx_power_dbm", "Optical transmit power in dBm", v, None);
     }
     if let Some(v) = st.optical.rx_power_dbm {
-        gauge("huawei_ont_optical_rx_power_dbm", "Optical receive power in dBm", v, None);
+        metric("gauge", "huawei_ont_optical_rx_power_dbm", "Optical receive power in dBm", v, None);
     }
     if let Some(v) = st.optical.temperature_c {
-        gauge("huawei_ont_optical_temperature_celsius", "Optical transceiver temperature in C", v, None);
+        metric("gauge", "huawei_ont_optical_temperature_celsius", "Optical transceiver temperature in C", v, None);
     }
     if let Some(v) = st.optical.voltage_v {
-        gauge("huawei_ont_optical_voltage_volts", "Optical transceiver voltage in V", v, None);
+        metric("gauge", "huawei_ont_optical_voltage_volts", "Optical transceiver voltage in V", v, None);
     }
     if let Some(v) = st.optical.bias_ma {
-        gauge("huawei_ont_optical_bias_ma", "Optical laser bias current in mA", v, None);
+        metric("gauge", "huawei_ont_optical_bias_ma", "Optical laser bias current in mA", v, None);
+    }
+    if let Some(v) = st.optical.max_distance_km {
+        metric("gauge", "huawei_ont_optical_max_distance_km", "Optical maximum transmit distance in km", v as f64, None);
+    }
+    if let Some(v) = st.optical.los_status {
+        metric("gauge",
+            "huawei_ont_los_active",
+            "LOS (Loss of Signal) alarm active on the optical transceiver (1 = alarm, 0 = OK)",
+            v as f64,
+            None,
+        );
     }
 
     let ps = &st.optical.pon_stats;
@@ -982,20 +1114,20 @@ pub fn format_prometheus_metrics(status: Option<&StatusPayload>) -> String {
         ("errors_sent", ps.errors_sent),
         ("errors_received", ps.errors_received),
     ] {
-        gauge(&format!("huawei_ont_pon_{k}"), &format!("PON interface {k}"), v as f64, None);
+        metric("counter", &format!("huawei_ont_pon_{k}"), &format!("PON interface {k}"), v as f64, None);
     }
 
     for p in &st.ports {
         let plbl = format!("port=\"{}\"", p.name);
-        gauge("huawei_ont_eth_up", "Ethernet port link status", if p.up { 1.0 } else { 0.0 }, Some(&plbl));
-        gauge("huawei_ont_eth_speed_mbps", "Ethernet port negotiated speed in Mbps", p.speed_mbps as f64, Some(&plbl));
-        gauge("huawei_ont_eth_rx_bytes", "Ethernet port received bytes", p.rx_bytes as f64, Some(&plbl));
-        gauge("huawei_ont_eth_tx_bytes", "Ethernet port transmitted bytes", p.tx_bytes as f64, Some(&plbl));
+        metric("gauge", "huawei_ont_eth_up", "Ethernet port link status", if p.up { 1.0 } else { 0.0 }, Some(&plbl));
+        metric("gauge", "huawei_ont_eth_speed_mbps", "Ethernet port negotiated speed in Mbps", p.speed_mbps as f64, Some(&plbl));
+        metric("counter", "huawei_ont_eth_rx_bytes", "Ethernet port received bytes", p.rx_bytes as f64, Some(&plbl));
+        metric("counter", "huawei_ont_eth_tx_bytes", "Ethernet port transmitted bytes", p.tx_bytes as f64, Some(&plbl));
     }
 
     for (idx, line) in st.provisioning.voip.lines.iter().enumerate() {
         let vlbl = format!("line=\"{}\",port=\"{}\"", idx + 1, line.phy_port);
-        gauge("huawei_ont_voip_line_up", "VoIP line registration status", if line.up { 1.0 } else { 0.0 }, Some(&vlbl));
+        metric("gauge", "huawei_ont_voip_line_up", "VoIP line registration status", if line.up { 1.0 } else { 0.0 }, Some(&vlbl));
     }
 
     let _unused: HashMap<String, String> = HashMap::new();

@@ -53,6 +53,13 @@ Package name: `os-huawei-fibre-modem` (plugin directory
   - **Cron integration**: exposes *Refresh Huawei Fibre Modem telemetry* in
     **System → Settings → Cron**.
   - **Syslog & HA XMLRPC Sync** via `etc/inc/plugins.inc.d/huaweifibremodem.inc`.
+  - **High Availability**: enable the *Huawei Fibre Modem* checkbox under
+    **System → High Availability → Settings** to sync plugin settings to the
+    HA backup node. The standard **System → High Availability → Status**
+    flows ("Synchronize and reconfigure all", or any per-service restart)
+    push the config section and re-render templates (`template reload *`) on
+    the backup, so the root-only `config.json` there is kept in sync
+    automatically — no daemon or dummy service required.
 
 ## Install
 
@@ -87,13 +94,18 @@ reach `http://192.168.100.1`.
 3. Click **Save & Test Connection** to verify authentication and optical
    telemetry.
 4. Open **Services → Huawei Fibre Modem → Status** to view live telemetry,
-   or add any of the three **Huawei Fibre Modem** widgets to your OPNsense
+   or add any of the four **Huawei Fibre Modem** widgets to your OPNsense
    Dashboard.
 
 ## API Endpoints
 
 All endpoints require standard OPNsense API authentication and the
-`Services: Huawei Fibre Modem` ACL privilege:
+`Services: Huawei Fibre Modem` ACL privilege. A
+`Services: Huawei Fibre Modem (Read-Only)` privilege is also available for
+monitoring users: it grants the status page, syslog log page and the read-only
+endpoints (`status`, `health`, `test`, `metrics`, `history`, `logs`,
+`diagnose`, `ping`, `traceroute`, `nslookup`) without LED, reboot, backup,
+password or auto-reboot control:
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
@@ -116,6 +128,7 @@ All endpoints require standard OPNsense API authentication and the
 | `POST` | `/api/huaweifibremodem/service/saveConfig` | Persist ONT configuration to flash (`DBSave`) |
 | `POST` | `/api/huaweifibremodem/service/reboot` | Reboot the ONT |
 | `GET` | `/api/huaweifibremodem/service/metrics` | Prometheus metrics exposition |
+| `POST` | `/api/huaweifibremodem/service/reconfigure` | Re-render plugin templates (config.json) |
 
 ## Development
 
@@ -128,7 +141,7 @@ src/opnsense/mvc/app/controllers/...             GUI & REST API controllers + fo
 src/opnsense/mvc/app/views/...                   Status, Provisioning, Diagnostics, Controls & Settings Volt views
 src/opnsense/service/conf/actions.d/...          configd actions + Cron hook
 src/opnsense/service/templates/...               Jinja2 template -> config.json (0600)
-src/opnsense/www/js/widgets/...                  3 optional OPNsense Dashboard widgets
+src/opnsense/www/js/widgets/...                  4 optional OPNsense Dashboard widgets
 build.sh                                         FreeBSD package builder
 ```
 

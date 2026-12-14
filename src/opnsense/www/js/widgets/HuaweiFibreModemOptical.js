@@ -57,6 +57,10 @@ export default class HuaweiFibreModemOptical extends BaseTableWidget {
             [`<b>${this.translations.temperature}</b>`, opt.temperature_c !== null ? this.escapeHtml(`${opt.temperature_c} °C`) : '-'],
             [`<b>${this.translations.voltage}</b>`, opt.voltage_v !== null ? this.escapeHtml(`${opt.voltage_v} V`) : '-'],
             [`<b>${this.translations.bias}</b>`, opt.bias_ma !== null ? this.escapeHtml(`${opt.bias_ma} mA`) : '-'],
+            [`<b>${this.translations.los}</b>`, (opt.los_status === 1
+                ? '<span class="label label-danger">LOS alarm</span>'
+                : (opt.los_status === 0 ? '<span class="label label-success">OK</span>' : '-'))
+                    + (opt.max_distance_km !== null && opt.max_distance_km !== undefined ? ` <small>${this.escapeHtml(`${opt.max_distance_km} km max`)}</small>` : '')],
             [`<b>${this.translations.wavelength}</b>`, this.escapeHtml(`${opt.tx_wavelength_nm || '-'} / ${opt.rx_wavelength_nm || '-'} nm`)],
             [`<b>${this.translations.traffic}</b>`, `Rx ${this.formatBytes(pon.bytes_received)} / Tx ${this.formatBytes(pon.bytes_sent)}`],
         ]);

@@ -159,7 +159,7 @@ class ServiceController extends ApiControllerBase
         }
         $host = trim((string)($body['host'] ?? ''));
         $count = max(1, min(10, (int)($body['count'] ?? 4)));
-        if (!preg_match('/^[a-zA-Z0-9._:\-]{1,128}$/', $host)) {
+        if (!preg_match('/^[a-zA-Z0-9._:][a-zA-Z0-9._:\-]{0,127}$/', $host)) {
             return ['ok' => false, 'error' => 'Invalid host or IP address.'];
         }
         $backend = new Backend();
@@ -176,7 +176,7 @@ class ServiceController extends ApiControllerBase
             $body = $this->request->getPost();
         }
         $host = trim((string)($body['host'] ?? ''));
-        if (!preg_match('/^[a-zA-Z0-9._:\-]{1,128}$/', $host)) {
+        if (!preg_match('/^[a-zA-Z0-9._:][a-zA-Z0-9._:\-]{0,127}$/', $host)) {
             return ['ok' => false, 'error' => 'Invalid host or IP address.'];
         }
         $backend = new Backend();
@@ -194,10 +194,10 @@ class ServiceController extends ApiControllerBase
         }
         $host = trim((string)($body['host'] ?? ''));
         $dns = trim((string)($body['dns_server'] ?? ''));
-        if (!preg_match('/^[a-zA-Z0-9._:\-]{1,128}$/', $host)) {
+        if (!preg_match('/^[a-zA-Z0-9._:][a-zA-Z0-9._:\-]{0,127}$/', $host)) {
             return ['ok' => false, 'error' => 'Invalid hostname.'];
         }
-        if ($dns !== '' && !preg_match('/^[a-zA-Z0-9._:\-]{1,64}$/', $dns)) {
+        if ($dns !== '' && !preg_match('/^[a-zA-Z0-9._:][a-zA-Z0-9._:\-]{0,63}$/', $dns)) {
             return ['ok' => false, 'error' => 'Invalid DNS server address.'];
         }
         $backend = new Backend();
@@ -236,10 +236,13 @@ class ServiceController extends ApiControllerBase
             return ['ok' => false, 'error' => 'New password must be at least 4 characters.'];
         }
         $pwFile = '/var/run/huawei_fibre_modem_pw.tmp';
-        if (file_put_contents($pwFile, $newPassword) === false) {
+        $pwStage = tempnam('/var/run', 'hfm_pw_');
+        if ($pwStage === false || file_put_contents($pwStage, $newPassword) === false) {
+            @unlink((string)$pwStage);
             return ['ok' => false, 'error' => 'Unable to stage password change.'];
         }
-        @chmod($pwFile, 0600);
+        chmod($pwStage, 0600);
+        rename($pwStage, $pwFile);
         $backend = new Backend();
         $res = $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem change_password'));
         @unlink($pwFile);

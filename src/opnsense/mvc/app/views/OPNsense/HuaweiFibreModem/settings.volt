@@ -25,20 +25,24 @@ $(document).ready(function() {
             ajaxCall('/api/huaweifibremodem/service/test', {}, function(data) {
                 $('#testAct_progress').removeClass('fa fa-spinner fa-pulse');
                 if (data && data.ok) {
+                    const msg = '{{ lang._("Connected to %s (SN: %s, PON: %s, Rx: %s dBm, Tx: %s dBm, %s ms)") }}';
                     $('#test_result_box')
                         .removeClass('alert-danger alert-info alert-warning')
                         .addClass('alert-success')
-                        .text('Connected to ' + (data.model || 'Huawei ONT') +
-                              ' (SN: ' + (data.serial_number || '-') +
-                              ', PON: ' + (data.pon_state || '-') +
-                              ', Rx: ' + data.rx_power_dbm + ' dBm, Tx: ' + data.tx_power_dbm + ' dBm, ' +
-                              data.latency_ms + ' ms)')
+                        .text(msg
+                            .replace('%s', data.model || 'Huawei ONT')
+                            .replace('%s', data.serial_number || '-')
+                            .replace('%s', data.pon_state || '-')
+                            .replace('%s', data.rx_power_dbm)
+                            .replace('%s', data.tx_power_dbm)
+                            .replace('%s', data.latency_ms))
                         .show();
                 } else {
+                    const msg = '{{ lang._("Connection failed: %s") }}'.replace('%s', (data && data.error) ? data.error : '{{ lang._("Unknown error") }}');
                     $('#test_result_box')
                         .removeClass('alert-success alert-info alert-warning')
                         .addClass('alert-danger')
-                        .text('Connection failed: ' + ((data && data.error) ? data.error : 'Unknown error'))
+                        .text(msg)
                         .show();
                 }
             });

@@ -53,7 +53,7 @@ export default class HuaweiFibreModem extends BaseTableWidget {
         const txHtml = opt.tx_power_dbm !== null && opt.tx_power_dbm !== undefined
             ? badge(opt.tx_status, `${opt.tx_power_dbm} dBm`)
             : '-';
-        const tempStatus = opt.temp_status || (opt.temperature_c > 70 ? 'crit' : (opt.temperature_c > 60 ? 'warn' : 'ok'));
+        const tempStatus = opt.temp_status || (opt.temperature_c >= opt.temp_crit_c ? 'crit' : (opt.temperature_c >= opt.temp_warn_c ? 'warn' : 'ok'));
         const tempHtml = opt.temperature_c !== null && opt.temperature_c !== undefined
             ? badge(tempStatus, `${opt.temperature_c} °C`)
             : '-';

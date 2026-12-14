@@ -8,4 +8,22 @@
             <pattern>api/diagnostics/log/huaweifibremodem/*</pattern>
         </patterns>
     </page-services-huaweifibremodem>
+    <page-services-huaweifibremodem-status>
+        <name>Services: Huawei Fibre Modem (Read-Only)</name>
+        <patterns>
+            <pattern>ui/huaweifibremodem/*</pattern>
+            <pattern>api/huaweifibremodem/service/status</pattern>
+            <pattern>api/huaweifibremodem/service/health</pattern>
+            <pattern>api/huaweifibremodem/service/test</pattern>
+            <pattern>api/huaweifibremodem/service/metrics</pattern>
+            <pattern>api/huaweifibremodem/service/history</pattern>
+            <pattern>api/huaweifibremodem/service/logs</pattern>
+            <pattern>api/huaweifibremodem/service/diagnose</pattern>
+            <pattern>api/huaweifibremodem/service/ping</pattern>
+            <pattern>api/huaweifibremodem/service/traceroute</pattern>
+            <pattern>api/huaweifibremodem/service/nslookup</pattern>
+            <pattern>ui/diagnostics/log/huaweifibremodem/*</pattern>
+            <pattern>api/diagnostics/log/huaweifibremodem/*</pattern>
+        </patterns>
+    </page-services-huaweifibremodem-status>
 </acl>

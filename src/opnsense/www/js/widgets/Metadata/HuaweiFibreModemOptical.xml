@@ -15,6 +15,7 @@
             <temperature>Temperature</temperature>
             <voltage>Supply Voltage</voltage>
             <bias>Laser Bias</bias>
+            <los>Signal Loss (LOS)</los>
             <wavelength>Wavelengths</wavelength>
             <traffic>PON Traffic</traffic>
         </translations>

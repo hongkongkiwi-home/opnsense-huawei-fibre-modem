@@ -14,6 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_CONFIG_PATH: &str = "/usr/local/etc/huawei-fibre-modem/config.json";
@@ -39,6 +40,8 @@ struct Config {
     timeout: u64,
     #[serde(default = "default_cache_ttl")]
     cache_ttl: i64,
+    #[serde(default)]
+    verify_ssl: bool,
     #[serde(default = "default_true")]
     syslog_alerts: bool,
     #[serde(default = "default_temp_warn")]
@@ -75,6 +78,7 @@ impl Default for Config {
             password: String::new(),
             timeout: default_timeout(),
             cache_ttl: default_cache_ttl(),
+            verify_ssl: false,
             syslog_alerts: true,
             temp_warn_c: 60.0,
             temp_crit_c: 70.0,
@@ -186,6 +190,12 @@ fn check_and_emit_alerts(status: &StatusPayload, cfg: &Config) {
         } else if t >= cfg.temp_warn_c {
             active.insert("temp".into(), ("warning", format!("Optical transceiver temperature elevated: {t} C")));
         }
+    }
+    if status.optical.los_status == Some(1) {
+        active.insert(
+            "los".into(),
+            ("err", "LOS (Loss of Signal) alarm active on the optical transceiver".into()),
+        );
     }
 
     let prev: HashMap<String, String> = fs::read_to_string(DEFAULT_ALERT_STATE_PATH)
@@ -302,27 +312,96 @@ fn encode_form(pairs: &[(&str, &str)]) -> String {
         .join("&")
 }
 
+#[derive(Debug)]
+struct AcceptAnyServerCert;
+
+impl ureq::rustls::client::danger::ServerCertVerifier for AcceptAnyServerCert {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &ureq::rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[ureq::rustls::pki_types::CertificateDer<'_>],
+        _server_name: &ureq::rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: ureq::rustls::pki_types::UnixTime,
+    ) -> Result<ureq::rustls::client::danger::ServerCertVerified, ureq::rustls::Error> {
+        Ok(ureq::rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &ureq::rustls::pki_types::CertificateDer<'_>,
+        _dss: &ureq::rustls::DigitallySignedStruct,
+    ) -> Result<ureq::rustls::client::danger::HandshakeSignatureValid, ureq::rustls::Error> {
+        Ok(ureq::rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &ureq::rustls::pki_types::CertificateDer<'_>,
+        _dss: &ureq::rustls::DigitallySignedStruct,
+    ) -> Result<ureq::rustls::client::danger::HandshakeSignatureValid, ureq::rustls::Error> {
+        Ok(ureq::rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<ureq::rustls::SignatureScheme> {
+        Vec::from([
+            ureq::rustls::SignatureScheme::RSA_PKCS1_SHA256,
+            ureq::rustls::SignatureScheme::RSA_PKCS1_SHA384,
+            ureq::rustls::SignatureScheme::RSA_PKCS1_SHA512,
+            ureq::rustls::SignatureScheme::RSA_PSS_SHA256,
+            ureq::rustls::SignatureScheme::RSA_PSS_SHA384,
+            ureq::rustls::SignatureScheme::RSA_PSS_SHA512,
+            ureq::rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
+            ureq::rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
+            ureq::rustls::SignatureScheme::ED25519,
+        ])
+    }
+}
+
+fn insecure_tls_config() -> ureq::rustls::ClientConfig {
+    #[allow(deprecated)] // same provider ureq itself uses for its default TLS config
+    ureq::rustls::ClientConfig::builder_with_provider(
+        ureq::rustls::crypto::ring::default_provider().into(),
+    )
+    .with_protocol_versions(&[&ureq::rustls::version::TLS12, &ureq::rustls::version::TLS13])
+    .expect("ring provider supports TLS 1.2 and 1.3")
+    .dangerous()
+    .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert))
+    .with_no_client_auth()
+}
+
 struct HuaweiClient {
     base_url: String,
     username: String,
     password: String,
     agent: ureq::Agent,
     cookie_sid: Option<String>,
+    timeout_secs: u64,
+    verify_ssl: bool,
 }
 
 impl HuaweiClient {
-    fn new(base_url: &str, username: &str, password: &str, timeout_secs: u64) -> Self {
+    fn new(base_url: &str, username: &str, password: &str, timeout_secs: u64, verify_ssl: bool) -> Self {
         let timeout = Duration::from_secs(timeout_secs.clamp(2, 30));
-        let agent = ureq::AgentBuilder::new()
+        let mut builder = ureq::AgentBuilder::new()
             .timeout(timeout)
-            .user_agent("OPNsense-HuaweiFibreModem/0.5")
-            .build();
+            .user_agent(concat!("OPNsense-HuaweiFibreModem/", env!("CARGO_PKG_VERSION")));
+        if !verify_ssl {
+            // ureq 2.x has no public "disable verification" switch; install a
+            // rustls client config that accepts any server certificate.
+            builder = builder.tls_connector(Arc::new(Arc::new(insecure_tls_config())));
+        }
+        let agent = builder.build();
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             username: username.to_string(),
             password: password.to_string(),
             agent,
             cookie_sid: None,
+            timeout_secs: timeout_secs.clamp(2, 30),
+            verify_ssl,
         }
     }
 
@@ -734,9 +813,17 @@ impl HuaweiClient {
             &params,
             None,
         )?;
-        std::thread::sleep(Duration::from_secs(2));
-        let poll_html = self.get("/html/bbsp/maintenance/diagnosecommon.asp")?;
-        let res = parse_nslookup_result_page(&poll_html);
+        let mut res = serde_json::json!({"state": "Requested", "count": 0, "answers": []});
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_secs(1));
+            if let Ok(poll_html) = self.get("/html/bbsp/maintenance/diagnosecommon.asp") {
+                res = parse_nslookup_result_page(&poll_html);
+                let st = res["state"].as_str().unwrap_or("");
+                if !matches!(st, "Requested" | "NONE" | "None" | "Unknown" | "") {
+                    break;
+                }
+            }
+        }
         Ok(serde_json::json!({"ok": true, "host": host, "nslookup": res}))
     }
 
@@ -836,10 +923,26 @@ impl HuaweiClient {
             None,
         )?;
         let compact = resp.replace(' ', "");
-        if !compact.contains("\"result\":0") && !compact.contains("result:0") && resp.to_lowercase().contains("error") {
+        if compact.contains("\"result\":0") || compact.contains("result:0") {
+            return Ok(serde_json::json!({"ok": true, "message": "ONT web password updated."}));
+        }
+        if resp.to_lowercase().contains("error") || compact.contains("\"result\":") || compact.contains("result:") {
             return Err(format!("ONT rejected password change: {}", &resp[..resp.len().min(160)]));
         }
-        Ok(serde_json::json!({"ok": true, "message": "ONT web password updated."}))
+        // Ambiguous response: only accept if the modem accepts a fresh login
+        // with the new password, so we never report success on garbage output.
+        let mut verify = HuaweiClient::new(
+            &self.base_url,
+            &self.username,
+            new_pw,
+            self.timeout_secs,
+            self.verify_ssl,
+        );
+        if let Err(e) = verify.login() {
+            return Err(format!("ONT password change response was unclear and login with the new password failed ({e}); the old password is still in force."));
+        }
+        verify.logout();
+        Ok(serde_json::json!({"ok": true, "message": "ONT web password updated (confirmed by re-login with the new password)."}))
     }
 
     fn reboot(&mut self) -> Result<serde_json::Value, String> {
@@ -870,9 +973,9 @@ impl FileLock {
             .truncate(false)
             .open(path)
             .map_err(|e| e.to_string())?;
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc != 0 {
-            return Err("Failed to acquire flock".into());
+            return Err("Lock is held by another process".into());
         }
         Ok(Self { _file: file })
     }
@@ -956,7 +1059,21 @@ fn main() {
         return;
     }
 
-    let _lock = FileLock::acquire(&lock_path).ok();
+    let mut _lock = FileLock::acquire(&lock_path).ok();
+    if _lock.is_none() {
+        // Another scrape is likely in progress; retry briefly instead of
+        // silently racing the modem with concurrent requests.
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(500));
+            if let Ok(l) = FileLock::acquire(&lock_path) {
+                _lock = Some(l);
+                break;
+            }
+        }
+        if _lock.is_none() {
+            emit_syslog("warning", "Could not acquire lock; proceeding without one, concurrent modem scrapes possible.");
+        }
+    }
 
     if matches!(cmd, "status" | "metrics" | "health") && !force {
         if let Some(cached) = read_cache(&cache_path, cfg.cache_ttl) {
@@ -969,7 +1086,7 @@ fn main() {
         }
     }
 
-    let mut client = HuaweiClient::new(&cfg.modem_url, &cfg.username, &cfg.password, cfg.timeout);
+    let mut client = HuaweiClient::new(&cfg.modem_url, &cfg.username, &cfg.password, cfg.timeout, cfg.verify_ssl);
     let t0 = Instant::now();
 
     let run = (|| -> Result<String, String> {
