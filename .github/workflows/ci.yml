@@ -80,6 +80,9 @@ jobs:
   plugin-package-arm:
     runs-on: ubuntu-24.04-arm
     needs: lint
+    # aarch64 is a best-effort extra: an arm build failure must never block the
+    # release (the release job only strictly needs the amd64 package).
+    continue-on-error: true
     steps:
       - name: Checkout (tarball — SHA-256 repo compatibility)
         env:

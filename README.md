@@ -56,7 +56,9 @@ Package name: `os-huawei-fibre-modem` (plugin directory
   connection table for router-mode models.
 - **Warm ONT sessions**: telemetry polls reuse the ONT web session between
   runs (240 s) instead of a full login/logout cycle per scrape, halving
-  session churn; a stale session falls back to a fresh login automatically.
+  session churn. If the ONT expires the session sooner than that, the plugin
+  simply falls back to a fresh login on the next poll — no failure mode, at
+  worst one extra round-trip.
 - **Safe session & credential handling**: credentials are configured in the
   OPNsense GUI (never hardcoded), stored in OPNsense `config.xml`, and
   rendered to `/usr/local/etc/huawei-fibre-modem/config.json`. Includes
@@ -127,9 +129,10 @@ changes are logged) and tagged with the modem instance name when more than one
 modem is configured.
 
 To turn alerts into **email / UI notifications** without external log tooling,
-use OPNsense's built-in **Monit** (System → Monit): point a check at the
-plugin's health command, which exits non-zero when the modem is unhealthy
-(add `--exit-code` for explicit behavior in scripts):
+use OPNsense's built-in **Monit** (System → Monit). The recommended check
+points at the plugin's health command, which exits non-zero when the modem is
+unhealthy (add `--exit-code` for explicit behavior in scripts) — this has no
+logging prerequisites:
 
 ```
 check program huaweifibremodem-health with path
@@ -138,7 +141,11 @@ check program huaweifibremodem-health with path
     if status != 0 then alert
 ```
 
-or watch the facility log for alarm lines:
+The log-based alternative watches the facility file directly and additionally
+requires the facility to be enabled for local logging first: under
+**System → Settings → Logging** add/enable the *huaweifibremodem* facility so
+syslog-ng writes `/var/log/huaweifibremodem/latest` (the same file the plugin's
+*Log File* menu page shows). Only then does this rule fire:
 
 ```
 check file huaweifibremodem-log with path "/var/log/huaweifibremodem/latest"

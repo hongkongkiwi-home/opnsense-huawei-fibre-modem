@@ -757,12 +757,34 @@ pub fn parse_voip_page(html: &str, protocol: &str) -> VoipInfo {
     }
 }
 
+fn is_ipv6_addr(addr: &str) -> bool {
+    if !addr.contains(':') {
+        return false;
+    }
+    if addr.parse::<std::net::Ipv6Addr>().is_ok() {
+        return true;
+    }
+    // Not a strict parse (Huawei sometimes emits non-canonical strings): accept
+    // only compressed "::" forms that carry at least one hex letter, which
+    // rejects clock-like digit groups (HH:MM:SS) and other colon noise.
+    if !addr.contains("::") {
+        return false;
+    }
+    addr.chars().any(|c| c.is_ascii_alphabetic() && c.is_ascii_hexdigit())
+}
+
 fn looks_like_ipv6(s: &str) -> bool {
-    s.len() > 5
-        && s.contains(':')
-        && s.matches(':').count() >= 2
-        && s.chars()
-            .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.' || c == '/')
+    let s = s.trim();
+    if s.len() < 6 || !s.contains(':') {
+        return false;
+    }
+    if let Some((addr, prefix)) = s.split_once('/') {
+        return !prefix.is_empty()
+            && prefix.chars().all(|c| c.is_ascii_digit())
+            && prefix.parse::<u8>().map(|p| p <= 128).unwrap_or(false)
+            && is_ipv6_addr(addr);
+    }
+    is_ipv6_addr(s)
 }
 
 pub fn parse_wan_list_page(html: &str) -> Vec<WanConnectionInfo> {
@@ -822,9 +844,10 @@ pub fn parse_lan_clients_page(html: &str) -> Vec<LanClientInfo> {
     out
 }
 
-/// Best-effort WLAN parse from the Huawei WLAN basic-settings pages. Field order
-/// varies by firmware, so identify SSID / channel / auth heuristically instead of
-/// by fixed position. `supported` is only true when at least one SSID was found.
+/// Best-effort WLAN parse from the Huawei WLAN basic-settings pages. Only the
+/// standard Huawei layout (domain, enable flag, SSID, ...) is accepted: if the
+/// second argument is not an enable flag the record is skipped rather than
+/// guessed at, so unsupported firmware shows nothing instead of garbage.
 pub fn parse_wlan_page(html: &str) -> WifiInfo {
     let mut out = WifiInfo::default();
     let re = Regex::new(r"new\s+stSSID(?:Info)?\(([^)]+)\)").unwrap();
@@ -833,6 +856,12 @@ pub fn parse_wlan_page(html: &str) -> WifiInfo {
         if args.len() < 3 || args[0].is_empty() {
             continue;
         }
+        // Huawei pages carry the enable flag right after the domain.
+        let enabled = match args[1].as_str() {
+            "1" => true,
+            "0" => false,
+            _ => continue, // unknown layout: fail closed
+        };
         let mut ssid = String::new();
         let mut channel = String::new();
         let mut auth = String::new();
@@ -840,25 +869,29 @@ pub fn parse_wlan_page(html: &str) -> WifiInfo {
             if a.is_empty() {
                 continue;
             }
-            let looks_enum = a.len() <= 24
-                && a.chars()
-                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == '/')
-                && a.chars().any(|c| c.is_ascii_alphabetic());
             let looks_numeric = a.chars().all(|c| c.is_ascii_digit());
             let looks_channel = a.parse::<i64>().map(|v| (1..=196).contains(&v)).unwrap_or(false);
-            if ssid.is_empty() && !looks_enum && !looks_numeric {
+            let known_auth = is_known_auth_mode(a);
+            // Band strings like 11b/g/n are not auth modes.
+            let looks_band = a.starts_with("11") || a.eq_ignore_ascii_case("auto");
+            if ssid.is_empty() && !looks_numeric && !known_auth && !looks_band {
                 ssid = a.clone();
             } else if channel.is_empty() && looks_channel {
                 channel = a.clone();
-            } else if auth.is_empty() && looks_enum {
+            } else if auth.is_empty() && known_auth {
                 auth = a.clone();
             }
         }
-        if ssid.is_empty() {
+        // SSID sanity: printable, bounded length, not a TR-069 path or raw hex blob.
+        let ssid_ok = !ssid.is_empty()
+            && ssid.len() <= 32
+            && ssid.chars().all(|c| !c.is_control())
+            && !ssid.contains("InternetGatewayDevice")
+            && !ssid.contains("WLANConfiguration")
+            && !(ssid.len() >= 8 && ssid.chars().all(|c| c.is_ascii_hexdigit()));
+        if !ssid_ok {
             continue;
         }
-        // Huawei pages usually carry an enable flag right after the domain.
-        let enabled = args.get(1).map(|a| a == "1").unwrap_or(false);
         out.networks.push(WifiNetworkInfo {
             ssid,
             enabled,
@@ -868,6 +901,25 @@ pub fn parse_wlan_page(html: &str) -> WifiInfo {
     }
     out.supported = !out.networks.is_empty();
     out
+}
+
+fn is_known_auth_mode(s: &str) -> bool {
+    const MODES: &[&str] = &[
+        "OPEN",
+        "SHARED",
+        "WEP",
+        "WPA",
+        "WPA2",
+        "WPA3",
+        "WPAPSK",
+        "WPA2PSK",
+        "WPA3PSK",
+        "WPA2WPA3",
+        "NONE",
+        "SAE",
+        "NOTPROTECTED",
+    ];
+    MODES.iter().any(|m| m.eq_ignore_ascii_case(s))
 }
 
 /// Count associated WLAN clients from the wlanhostinfo page (None when the page
@@ -1279,6 +1331,18 @@ new LANStats("InternetGatewayDevice.X_HW_DEBUG.AMP.LANPort.1.Statistics","100","
         assert_eq!(wan.len(), 1);
         assert_eq!(wan[0].ipv6_address, "2001:db8::1");
         assert_eq!(wan[0].ipv6_prefix, "2001:db8::/64");
+
+        // Full-form address parses; clock-like and 2-group strings are rejected.
+        assert!(looks_like_ipv6("2408:8207:18c8:a0e0:1234:5678:9abc:def0"));
+        assert!(!looks_like_ipv6("01:00:00"));
+        assert!(!looks_like_ipv6("2001:db8:1"));
+        assert!(looks_like_ipv6("fe80::1"));
+
+        // Non-standard layout (no enable flag) must be rejected, not guessed.
+        let wlan_bad = parse_wlan_page(
+            r#"var SSIDInfos = new Array(new stSSIDInfo("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1","HKT-WiFi","WPA2PSK"),null);"#,
+        );
+        assert_eq!(wlan_bad.supported, false);
 
         let out = format_prometheus_metrics(None, Some("lab"));
         assert!(out.contains("huawei_ont_up{ont=\"lab\"} 0"));
