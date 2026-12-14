@@ -4,4 +4,4 @@ __pycache__/
 work/
 artifacts/
 *.pkg
-config.json
+/config.json

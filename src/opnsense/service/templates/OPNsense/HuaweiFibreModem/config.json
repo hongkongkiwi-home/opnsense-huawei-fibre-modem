@@ -1,0 +1,13 @@
+{% set cfg = OPNsense.HuaweiFibreModem.settings if helpers.exists('OPNsense.HuaweiFibreModem.settings') else {} %}
+{
+  "enabled": {{ 'true' if cfg.enabled|default('0') == '1' else 'false' }},
+  "modem_url": {{ cfg.modem_url|default('http://192.168.100.1')|tojson }},
+  "username": {{ cfg.username|default('')|tojson }},
+  "password": {{ cfg.password|default('')|tojson }},
+  "timeout": {{ cfg.timeout|default('8')|int }},
+  "cache_ttl": {{ cfg.cache_ttl|default('30')|int }},
+  "verify_ssl": {{ 'true' if cfg.verify_ssl|default('0') == '1' else 'false' }},
+  "syslog_alerts": {{ 'true' if cfg.syslog_alerts|default('1') == '1' else 'false' }},
+  "temp_warn_c": {{ cfg.temp_warn_c|default('60')|int }},
+  "temp_crit_c": {{ cfg.temp_crit_c|default('70')|int }}
+}
