@@ -71,6 +71,10 @@ jobs:
             rm -rf /tmp/plugins/net/huawei-fibre-modem/.git /tmp/plugins/net/huawei-fibre-modem/cli /tmp/plugins/net/huawei-fibre-modem/artifacts
             make -C /tmp/plugins/net/huawei-fibre-modem package
             cp /tmp/plugins/net/huawei-fibre-modem/work/pkg/*.pkg "$GITHUB_WORKSPACE/artifacts/" || true
+            for f in "$GITHUB_WORKSPACE"/artifacts/*.pkg; do
+              [ -e "$f" ] || continue
+              mv "$f" "${f%.pkg}-amd64.pkg"
+            done
             ls -la "$GITHUB_WORKSPACE/artifacts"
       - uses: actions/upload-artifact@v4
         with:
@@ -113,6 +117,10 @@ jobs:
             rm -rf /tmp/plugins/net/huawei-fibre-modem/.git /tmp/plugins/net/huawei-fibre-modem/cli /tmp/plugins/net/huawei-fibre-modem/artifacts
             make -C /tmp/plugins/net/huawei-fibre-modem package
             cp /tmp/plugins/net/huawei-fibre-modem/work/pkg/*.pkg "$GITHUB_WORKSPACE/artifacts/" || true
+            for f in "$GITHUB_WORKSPACE"/artifacts/*.pkg; do
+              [ -e "$f" ] || continue
+              mv "$f" "${f%.pkg}-arm64.pkg"
+            done
             ls -la "$GITHUB_WORKSPACE/artifacts"
       - uses: actions/upload-artifact@v4
         with:
