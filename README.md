@@ -8,9 +8,12 @@ optional Dashboard widgets directly in OPNsense.
 
 Package name: `os-huawei-fibre-modem` (plugin directory
 `net/huawei-fibre-modem` inside
-[opnsense/plugins](https://github.com/opnsense/plugins)).
+[opnsense/plugins](https://github.com/opnsense/plugins)). Part of the
+[hongkongkiwi-home](https://github.com/hongkongkiwi-home) OPNsense plugin
+collection (unified package repo:
+[hongkongkiwi-home/opnsense-packages](https://github.com/hongkongkiwi-home/opnsense-packages)).
 
-![CI](https://github.com/hongkongkiwi-home/opnsense-huawei-fibre-modem/actions/workflows/ci.yml/badge.svg)
+[![CI](https://github.com/hongkongkiwi-home/opnsense-huawei-fibre-modem/actions/workflows/ci.yml/badge.svg)](https://github.com/hongkongkiwi-home/opnsense-huawei-fibre-modem/actions/workflows/ci.yml)
 
 ## Features
 
@@ -61,10 +64,10 @@ Package name: `os-huawei-fibre-modem` (plugin directory
   worst one extra round-trip.
 - **Safe session & credential handling**: credentials are configured in the
   OPNsense GUI (never hardcoded), stored in OPNsense `config.xml`, and
-  rendered to `/usr/local/etc/huawei-fibre-modem/config.json`. Includes
-  lockout pre-check (`LockLeftTime`), PBKDF2/base64 auth compatibility,
-  file-locked polling with configurable cache TTL, and clean login/logout
-  per scrape.
+  rendered to `/usr/local/etc/huawei-fibre-modem/config.json` (`0600`).
+  Includes lockout pre-check (`LockLeftTime`), PBKDF2/base64 auth
+  compatibility, file-locked polling with configurable cache TTL, and clean
+  logout on errors and one-off management commands.
 - **OPNsense integrations**:
   - **REST API** (`/api/huaweifibremodem/service/status`, `history`, `test`,
     `logs`, `led`, `reboot`, `metrics`) protected by OPNsense ACLs.
@@ -85,18 +88,48 @@ Package name: `os-huawei-fibre-modem` (plugin directory
 
 ### 1. Plugin package
 
-Download `os-huawei-fibre-modem-*.pkg` from a GitHub Release (or install
-from the [opnsense-packages](https://github.com/hongkongkiwi-home/opnsense-packages)
-repository) and install on OPNsense:
+#### Build locally on FreeBSD (current method)
+
+Build the Rust CLI and FreeBSD plugin package on a FreeBSD host with `rust`
+and `git` installed:
+
+```sh
+./build.sh   # builds cli/, clones opnsense/plugins, drops net/huawei-fibre-modem in, runs make package
+```
+
+Then install the generated `.pkg` file on OPNsense:
 
 ```sh
 pkg add os-huawei-fibre-modem-*.pkg
 ```
 
-Or build the FreeBSD package locally:
+#### GitHub Releases
+
+Check the [GitHub Releases](https://github.com/hongkongkiwi-home/opnsense-huawei-fibre-modem/releases)
+page for prebuilt FreeBSD 14 CLI binaries (`huawei-fibre-modem-freebsd14-amd64`,
+`huawei-fibre-modem-freebsd14-arm64`, plus `.sha256` checksums) and, once
+attached to a release, prebuilt `os-huawei-fibre-modem-*.pkg` archives:
 
 ```sh
-./build.sh   # clones opnsense/plugins, drops net/huawei-fibre-modem in, runs make package
+# When a .pkg archive is attached to the release:
+pkg add os-huawei-fibre-modem-*.pkg
+```
+
+If installing or updating only the standalone CLI binary from a release,
+place it at `/usr/local/bin/huawei-fibre-modem` (`chmod 0755`).
+
+#### Unified `opnsense-packages` repository (upcoming)
+
+`os-huawei-fibre-modem` is **not yet live** in the
+[hongkongkiwi-home/opnsense-packages](https://github.com/hongkongkiwi-home/opnsense-packages)
+package catalog (releases up to `v0.7.0` publish standalone binaries rather
+than a cataloged `.pkg`). Once a `v*` `.pkg` release is published to
+`opnsense-packages`, you will be able to bootstrap the repository on OPNsense
+and install via `pkg`:
+
+```sh
+fetch -o /tmp/bootstrap.sh https://github.com/hongkongkiwi-home/opnsense-packages/releases/latest/download/bootstrap.sh && sh /tmp/bootstrap.sh
+pkg install os-huawei-fibre-modem
 ```
 
 ### 2. Reaching the modem (`192.168.100.1`)
@@ -147,9 +180,10 @@ modem is configured.
 
 To turn alerts into **email / UI notifications** without external log tooling,
 use OPNsense's built-in **Monit** (System → Monit). The recommended check
-points at the plugin's health command, which exits non-zero when the modem is
-unhealthy (add `--exit-code` for explicit behavior in scripts) — this has no
-logging prerequisites:
+points at the plugin's `health` command with `--exit-code`, which exits
+non-zero (`1`) when the modem is unhealthy or unreachable (without
+`--exit-code`, `health` always exits `0` so OPNsense `configd` can return its
+JSON payload) — this has no logging prerequisites:
 
 ```
 check program huaweifibremodem-health with path
@@ -209,6 +243,9 @@ password, LAN address, MAC filtering or auto-reboot control:
 | `POST` | `/api/huaweifibremodem/service/traceroute` | Run traceroute diagnostic directly from the ONT |
 | `POST` | `/api/huaweifibremodem/service/nslookup` | Run DNS NSLookup directly from the ONT |
 | `GET` | `/api/huaweifibremodem/service/backupConfig` | Download ONT configuration backup (`hw_ctree.xml`) |
+| `POST` | `/api/huaweifibremodem/service/ploamPassword` | Reveal the ONT PLOAM password (`{"instance": "<name>"}`) |
+| `POST` | `/api/huaweifibremodem/service/macFilter` | Toggle MAC filtering or add/remove MAC rules (`instance`, `action`, `value`, `mode`) |
+| `POST` | `/api/huaweifibremodem/service/setLan` | Update ONT primary management IPv4/subnet mask and saved Modem URL (`instance`, `modem_url`, `ip_address`, `subnet_mask`) |
 | `POST` | `/api/huaweifibremodem/service/changePassword` | Rotate ONT web password & OPNsense stored credential |
 | `POST` | `/api/huaweifibremodem/service/autoReboot` | Update ONT scheduled auto-reboot policy |
 | `POST` | `/api/huaweifibremodem/service/saveConfig` | Persist ONT configuration to flash (`DBSave`) |
@@ -240,3 +277,5 @@ cargo test --manifest-path cli/Cargo.toml
 ## License
 
 BSD 2-Clause License — see [LICENSE](LICENSE).
+
+More OPNsense plugins and homelab tools: [hongkongkiwi-home](https://github.com/hongkongkiwi-home) · [opnsense-packages](https://github.com/hongkongkiwi-home/opnsense-packages).
