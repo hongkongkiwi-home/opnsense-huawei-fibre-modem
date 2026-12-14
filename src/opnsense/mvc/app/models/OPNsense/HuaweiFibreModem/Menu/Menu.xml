@@ -3,6 +3,7 @@
         <HuaweiFibreModem VisibleName="Huawei Fibre Modem" cssClass="fa fa-signal fa-fw">
             <Status VisibleName="Status" order="10" url="/ui/huaweifibremodem"/>
             <Settings VisibleName="Settings" order="20" url="/ui/huaweifibremodem/index/settings"/>
+            <LogFile VisibleName="Log File" order="30" url="/ui/diagnostics/log/huaweifibremodem/latest"/>
         </HuaweiFibreModem>
     </Services>
 </menu>

@@ -145,9 +145,48 @@ class HuaweiOntParserTests(unittest.TestCase):
             self.assertEqual(hist["summary"]["rx_power_dbm"]["min"], -20.5)
             self.assertEqual(hist["summary"]["rx_power_dbm"]["max"], -19.5)
             self.assertEqual(hist["summary"]["temperature_c"]["avg"], 47.0)
+            cleared = huawei_ont.clear_history(hist_path)
+            self.assertTrue(cleared["ok"])
+            self.assertEqual(huawei_ont.read_history(hist_path)["count"], 0)
         finally:
             if os.path.exists(hist_path):
                 os.unlink(hist_path)
+
+    def test_temp_health_and_alert_dedup(self):
+        import tempfile
+        from unittest import mock
+
+        self.assertEqual(huawei_ont.eval_temp_health(50.0, 60, 70), "ok")
+        self.assertEqual(huawei_ont.eval_temp_health(62.0, 60, 70), "warn")
+        self.assertEqual(huawei_ont.eval_temp_health(75.0, 60, 70), "crit")
+
+        with tempfile.NamedTemporaryFile(delete=False) as tf:
+            state_path = tf.name
+        os.unlink(state_path)
+        try:
+            cfg = {"syslog_alerts": True, "temp_warn_c": 60, "temp_crit_c": 70}
+            bad_status = {
+                "ok": True,
+                "device": {"pon_state": "O3"},
+                "optical": {"rx_status": "ok", "tx_status": "ok", "temperature_c": 72.0},
+            }
+            ok_status = {
+                "ok": True,
+                "device": {"pon_state": "O5"},
+                "optical": {"rx_status": "ok", "tx_status": "ok", "temperature_c": 45.0},
+            }
+            with mock.patch.object(huawei_ont, "emit_syslog") as m_log:
+                huawei_ont.check_and_emit_alerts(bad_status, cfg, state_path)
+                self.assertEqual(m_log.call_count, 2)
+                # Repeating identical state should emit zero duplicate alerts
+                huawei_ont.check_and_emit_alerts(bad_status, cfg, state_path)
+                self.assertEqual(m_log.call_count, 2)
+                # Recovery should emit 2 clear notices
+                huawei_ont.check_and_emit_alerts(ok_status, cfg, state_path)
+                self.assertEqual(m_log.call_count, 4)
+        finally:
+            if os.path.exists(state_path):
+                os.unlink(state_path)
 
     def test_prometheus_metrics(self):
         status = {

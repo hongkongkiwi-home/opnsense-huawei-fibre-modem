@@ -135,6 +135,16 @@ def eval_optical_health(value: Optional[float], ref: str) -> str:
     return "ok"
 
 
+def eval_temp_health(temp: Optional[float], warn_c: float = 60.0, crit_c: float = 70.0) -> str:
+    if temp is None:
+        return "unknown"
+    if temp >= crit_c:
+        return "crit"
+    if temp >= warn_c:
+        return "warn"
+    return "ok"
+
+
 def parse_login_page_lockout(html: str) -> Tuple[int, int]:
     """Return (lock_left_seconds, failed_login_times) from Huawei login page."""
     lock_m = re.search(r"var\s+LockLeftTime\s*=\s*['\"]?(\d+)['\"]?", html)
@@ -519,6 +529,15 @@ def read_history(history_path: str = DEFAULT_HISTORY_PATH) -> Dict[str, Any]:
     }
 
 
+def clear_history(history_path: str = DEFAULT_HISTORY_PATH) -> Dict[str, Any]:
+    try:
+        if os.path.exists(history_path):
+            os.unlink(history_path)
+        return {"ok": True, "message": "Signal history cleared."}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 class HuaweiONTClient:
     def __init__(self, base_url: str, username: str, password: str, timeout: int = 8, verify_ssl: bool = False):
         self.base_url = base_url.rstrip("/")
@@ -609,7 +628,7 @@ class HuaweiONTClient:
             return m.group(1)
         return self._request("/html/ssmp/common/GetRandToken.asp").strip()
 
-    def fetch_status(self) -> Dict[str, Any]:
+    def fetch_status(self, temp_warn_c: float = 60.0, temp_crit_c: float = 70.0) -> Dict[str, Any]:
         optic_html = self._request("/html/amp/opticinfo/opticinfo.asp")
         device_html = self._request("/html/ssmp/deviceinfo/deviceinfo.asp")
         eth_html = self._request("/html/amp/ethinfo/ethinfo.asp")
@@ -619,13 +638,18 @@ class HuaweiONTClient:
         except Exception:
             led = {"switch_mode": None, "mode_text": "unknown", "enabled": None}
 
+        optical = parse_optic_page(optic_html)
+        optical["temp_warn_c"] = temp_warn_c
+        optical["temp_crit_c"] = temp_crit_c
+        optical["temp_status"] = eval_temp_health(optical.get("temperature_c"), temp_warn_c, temp_crit_c)
+
         return {
             "ok": True,
             "timestamp": int(time.time()),
             "cached": False,
             "modem_url": self.base_url,
             "device": parse_device_page(device_html),
-            "optical": parse_optic_page(optic_html),
+            "optical": optical,
             "ports": parse_eth_page(eth_html),
             "led": led,
         }
@@ -768,7 +792,7 @@ def run_with_lock(lock_path: str, fn):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Huawei ONT client for OPNsense")
-    parser.add_argument("command", choices=["status", "test", "logs", "led", "reboot", "metrics", "history"])
+    parser.add_argument("command", choices=["status", "test", "logs", "led", "reboot", "metrics", "history", "clear-history"])
     parser.add_argument("arg", nargs="?", help="Optional argument (e.g. on|off for led)")
     parser.add_argument("--config", default=DEFAULT_CONFIG_PATH)
     parser.add_argument("--cache", default=DEFAULT_CACHE_PATH)
@@ -780,6 +804,16 @@ def main() -> int:
     if args.command == "history":
         print(json.dumps(read_history(args.history)))
         return 0
+
+    if args.command == "clear-history":
+        print(json.dumps(clear_history(args.history)))
+        return 0
+
+    try:
+        if os.path.exists(args.config) and (os.stat(args.config).st_mode & 0o077):
+            os.chmod(args.config, 0o600)
+    except OSError:
+        pass
 
     cfg = load_config(args.config)
     if not cfg.get("enabled") and args.command != "test":
@@ -807,16 +841,18 @@ def main() -> int:
             verify_ssl=bool(cfg.get("verify_ssl", False)),
         )
         t0 = time.monotonic()
+        temp_warn = float(cfg.get("temp_warn_c", 60))
+        temp_crit = float(cfg.get("temp_crit_c", 70))
         try:
             client.login()
             if args.command in ("status", "metrics"):
-                res = client.fetch_status()
+                res = client.fetch_status(temp_warn, temp_crit)
                 write_cache(args.cache, res)
                 append_history(res, args.history)
                 check_and_emit_alerts(res, cfg)
                 return res
             if args.command == "test":
-                st = client.fetch_status()
+                st = client.fetch_status(temp_warn, temp_crit)
                 write_cache(args.cache, st)
                 append_history(st, args.history)
                 return {

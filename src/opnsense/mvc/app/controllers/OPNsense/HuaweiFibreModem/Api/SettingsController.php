@@ -42,6 +42,7 @@ class SettingsController extends ApiMutableModelControllerBase
         if (($result['result'] ?? '') === 'saved') {
             $backend = new Backend();
             $backend->configdRun('template reload OPNsense/HuaweiFibreModem');
+            @chmod('/usr/local/etc/huawei-fibre-modem/config.json', 0600);
         }
         return $result;
     }

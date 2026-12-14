@@ -29,7 +29,21 @@
 namespace OPNsense\HuaweiFibreModem;
 
 use OPNsense\Base\BaseModel;
+use OPNsense\Base\Messages\Message;
 
 class Settings extends BaseModel
 {
+    public function performValidation($validateFullModel = false)
+    {
+        $messages = parent::performValidation($validateFullModel);
+        $warn = (int)(string)$this->temp_warn_c;
+        $crit = (int)(string)$this->temp_crit_c;
+        if ($crit <= $warn) {
+            $messages->appendMessage(new Message(
+                gettext('Temp Critical must be greater than Temp Warning.'),
+                'temp_crit_c'
+            ));
+        }
+        return $messages;
+    }
 }

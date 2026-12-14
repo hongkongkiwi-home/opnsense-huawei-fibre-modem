@@ -75,6 +75,15 @@ class ServiceController extends ApiControllerBase
         return $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem history'));
     }
 
+    public function clearHistoryAction()
+    {
+        if (!$this->request->isPost()) {
+            return ['ok' => false, 'error' => 'POST required'];
+        }
+        $backend = new Backend();
+        return $this->decodeJsonOutput((string)$backend->configdRun('huaweifibremodem clear_history'));
+    }
+
     public function ledAction()
     {
         if (!$this->request->isPost()) {

@@ -81,8 +81,9 @@ $(document).ready(function() {
 
         const rxText = opt.rx_power_dbm !== null ? opt.rx_power_dbm + ' dBm' : '-';
         const txText = opt.tx_power_dbm !== null ? opt.tx_power_dbm + ' dBm' : '-';
+        const tempStatus = opt.temp_status || (opt.temperature_c > 70 ? 'crit' : (opt.temperature_c > 60 ? 'warn' : 'ok'));
         const tempBadge = opt.temperature_c !== null
-            ? healthBadge(opt.temperature_c > 70 ? 'crit' : (opt.temperature_c > 60 ? 'warn' : 'ok'), opt.temperature_c + ' °C')
+            ? healthBadge(tempStatus, opt.temperature_c + ' °C')
             : '-';
 
         $('#optical_table tbody').html([
@@ -178,9 +179,35 @@ $(document).ready(function() {
         });
     }
 
+    let autoRefreshTimer = null;
+    $('#auto_refresh_select').change(function() {
+        if (autoRefreshTimer) {
+            clearInterval(autoRefreshTimer);
+            autoRefreshTimer = null;
+        }
+        const secs = parseInt($(this).val(), 10);
+        if (secs > 0) {
+            autoRefreshTimer = setInterval(function() { loadStatus(false); }, secs * 1000);
+        }
+    });
+
     $('#btn_refresh').click(function() { loadStatus(true); });
     $('#btn_load_logs').click(function() { loadLogs(); });
     $('#btn_load_history').click(function() { loadHistory(); });
+    $('#btn_clear_history').click(function() {
+        BootstrapDialog.confirm({
+            title: '{{ lang._("Clear Signal History") }}',
+            message: '{{ lang._("Delete all recorded optical signal history samples?") }}',
+            type: BootstrapDialog.TYPE_WARNING,
+            callback: function(confirmed) {
+                if (confirmed) {
+                    ajaxCall('/api/huaweifibremodem/service/clearHistory', {}, function() {
+                        loadHistory();
+                    });
+                }
+            }
+        });
+    });
     $('#log_filter').on('input', renderLogs);
 
     $('#btn_export_diag').click(function() {
@@ -252,6 +279,12 @@ $(document).ready(function() {
                 {{ lang._('Last updated:') }} <span id="last_updated">-</span>
             </div>
             <div class="pull-right">
+                <select id="auto_refresh_select" class="form-control input-sm" style="display:inline-block; width:auto; vertical-align:middle; margin-right:4px;" title="{{ lang._('Auto-refresh interval') }}">
+                    <option value="0">{{ lang._('Auto: Off') }}</option>
+                    <option value="15">{{ lang._('Auto: 15s') }}</option>
+                    <option value="30">{{ lang._('Auto: 30s') }}</option>
+                    <option value="60">{{ lang._('Auto: 60s') }}</option>
+                </select>
                 <button id="btn_refresh" class="btn btn-primary btn-sm" type="button">
                     <i id="btn_refresh_icon" class="fa fa-refresh"></i> {{ lang._('Refresh') }}
                 </button>
@@ -313,6 +346,9 @@ $(document).ready(function() {
             <div class="pull-right">
                 <button id="btn_load_history" class="btn btn-primary btn-sm" type="button">
                     <i class="fa fa-refresh"></i> {{ lang._('Reload History') }}
+                </button>
+                <button id="btn_clear_history" class="btn btn-default btn-sm" type="button">
+                    <i class="fa fa-trash"></i> {{ lang._('Clear History') }}
                 </button>
             </div>
         </div>

@@ -4,6 +4,8 @@
         <patterns>
             <pattern>ui/huaweifibremodem/*</pattern>
             <pattern>api/huaweifibremodem/*</pattern>
+            <pattern>ui/diagnostics/log/huaweifibremodem/*</pattern>
+            <pattern>api/diagnostics/log/huaweifibremodem/*</pattern>
         </patterns>
     </page-services-huaweifibremodem>
 </acl>

@@ -1,6 +1,7 @@
 <metadata>
     <huaweifibremodemports>
         <filename>HuaweiFibreModemPorts.js</filename>
+        <link>/ui/huaweifibremodem</link>
         <endpoints>
             <endpoint>/api/huaweifibremodem/service/status</endpoint>
         </endpoints>
