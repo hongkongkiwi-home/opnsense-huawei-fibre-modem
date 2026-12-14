@@ -1,0 +1,21 @@
+<metadata>
+    <huaweifibremodem>
+        <filename>HuaweiFibreModem.js</filename>
+        <endpoints>
+            <endpoint>/api/huaweifibremodem/service/status</endpoint>
+        </endpoints>
+        <translations>
+            <title>Huawei Fibre Modem</title>
+            <status>Status</status>
+            <unavailable>Unavailable</unavailable>
+            <model>Model</model>
+            <pon>PON State</pon>
+            <optical>Optical Power</optical>
+            <temperature>Temperature</temperature>
+            <resources>CPU / Memory</resources>
+            <active_ports>Active Ports</active_ports>
+            <uptime>Uptime</uptime>
+            <none>None</none>
+        </translations>
+    </huaweifibremodem>
+</metadata>

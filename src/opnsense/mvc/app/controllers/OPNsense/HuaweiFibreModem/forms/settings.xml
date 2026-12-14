@@ -1,0 +1,44 @@
+<form>
+    <field>
+        <id>settings.enabled</id>
+        <label>Enable</label>
+        <type>checkbox</type>
+        <help>Enable polling and telemetry for the Huawei Fibre Modem (ONT).</help>
+    </field>
+    <field>
+        <id>settings.modem_url</id>
+        <label>Modem URL</label>
+        <type>text</type>
+        <help>Base URL of the Huawei ONT web interface (for example http://192.168.100.1).</help>
+    </field>
+    <field>
+        <id>settings.username</id>
+        <label>Username</label>
+        <type>text</type>
+        <help>Web login username for the Huawei ONT (usually printed on the modem label).</help>
+    </field>
+    <field>
+        <id>settings.password</id>
+        <label>Password</label>
+        <type>password</type>
+        <help>Web login password for the Huawei ONT. Stored in OPNsense config.xml and rendered with 0600 permissions.</help>
+    </field>
+    <field>
+        <id>settings.timeout</id>
+        <label>HTTP Timeout (seconds)</label>
+        <type>text</type>
+        <help>Per-request HTTP timeout when communicating with the modem (2-30 seconds).</help>
+    </field>
+    <field>
+        <id>settings.cache_ttl</id>
+        <label>Cache TTL (seconds)</label>
+        <type>text</type>
+        <help>Cache telemetry responses for this many seconds to avoid hitting the ONT web server too frequently (0 disables caching).</help>
+    </field>
+    <field>
+        <id>settings.verify_ssl</id>
+        <label>Verify TLS Certificate</label>
+        <type>checkbox</type>
+        <help>Verify TLS certificates when connecting via https:// (leave unchecked for self-signed ONT certificates).</help>
+    </field>
+</form>

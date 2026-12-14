@@ -1,0 +1,17 @@
+<metadata>
+    <huaweifibremodemports>
+        <filename>HuaweiFibreModemPorts.js</filename>
+        <endpoints>
+            <endpoint>/api/huaweifibremodem/service/status</endpoint>
+        </endpoints>
+        <translations>
+            <title>Huawei Fibre Modem (Ports)</title>
+            <unavailable>Unavailable</unavailable>
+            <port>Port</port>
+            <status>Status</status>
+            <speed>Speed</speed>
+            <rx>Rx</rx>
+            <tx>Tx</tx>
+        </translations>
+    </huaweifibremodemports>
+</metadata>

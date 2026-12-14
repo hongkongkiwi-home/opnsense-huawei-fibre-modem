@@ -1,0 +1,41 @@
+<model>
+    <mount>//OPNsense/HuaweiFibreModem/settings</mount>
+    <version>1.0.0</version>
+    <description>Huawei Fibre Modem (ONT) settings</description>
+    <items>
+        <enabled type="BooleanField">
+            <Default>0</Default>
+            <Required>Y</Required>
+        </enabled>
+        <modem_url type="TextField">
+            <Default>http://192.168.100.1</Default>
+            <Required>Y</Required>
+            <Mask>/^https?:\/\/[a-zA-Z0-9._:\-\[\]]+(\/[^\s]*)?$/u</Mask>
+            <ValidationMessage>Enter a valid http:// or https:// modem URL (for example http://192.168.100.1).</ValidationMessage>
+        </modem_url>
+        <username type="TextField">
+            <Default></Default>
+            <Required>N</Required>
+        </username>
+        <password type="TextField">
+            <Default></Default>
+            <Required>N</Required>
+        </password>
+        <timeout type="IntegerField">
+            <Default>8</Default>
+            <MinimumValue>2</MinimumValue>
+            <MaximumValue>30</MaximumValue>
+            <Required>Y</Required>
+        </timeout>
+        <cache_ttl type="IntegerField">
+            <Default>30</Default>
+            <MinimumValue>0</MinimumValue>
+            <MaximumValue>3600</MaximumValue>
+            <Required>Y</Required>
+        </cache_ttl>
+        <verify_ssl type="BooleanField">
+            <Default>0</Default>
+            <Required>Y</Required>
+        </verify_ssl>
+    </items>
+</model>

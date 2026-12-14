@@ -1,0 +1,9 @@
+<acl>
+    <page-services-huaweifibremodem>
+        <name>Services: Huawei Fibre Modem</name>
+        <patterns>
+            <pattern>ui/huaweifibremodem/*</pattern>
+            <pattern>api/huaweifibremodem/*</pattern>
+        </patterns>
+    </page-services-huaweifibremodem>
+</acl>

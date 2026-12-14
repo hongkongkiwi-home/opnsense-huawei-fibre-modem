@@ -1,0 +1,121 @@
+# os-huawei-fibre-modem — Huawei Fibre Modem (ONT) for OPNsense
+
+An [OPNsense](https://opnsense.org) plugin that connects to Huawei EchoLife
+and OptiXstar fibre ONT modems (such as the **HX8140Ts**, HN8055Q, HG8040H,
+and HG8245H) over their local web interface (`http://192.168.100.1`) and
+surfaces optical telemetry, Ethernet port statistics, logs, controls, and
+optional Dashboard widgets directly in OPNsense.
+
+Package name: `os-huawei-fibre-modem` (plugin directory
+`net/huawei-fibre-modem` inside
+[opnsense/plugins](https://github.com/opnsense/plugins)).
+
+![CI](https://github.com/hongkongkiwi-home/opnsense-huawei-fibre-modem/actions/workflows/ci.yml/badge.svg)
+
+## Features
+
+- **Optical / XGS-PON & GPON telemetry**: Rx/Tx optical power (dBm) with
+  color-coded health badges against the ONT's reference thresholds,
+  transceiver temperature (°C), supply voltage (V), laser bias current (mA),
+  wavelengths, module vendor/SN, OLT budget class & Tx power, and PON
+  interface byte/packet/error counters.
+- **Device & system info**: model, serial number, hardware & firmware
+  versions, MAC address, CPU/memory usage, uptime, ONT ID, and PON
+  registration state (`O5`).
+- **Ethernet ports**: per-port link status, negotiated speed
+  (10M / 100M / 1G / 2.5G / 5G / 10G / 25G), duplex, 64-bit Rx/Tx byte and
+  packet counters, and bad-byte counts.
+- **Three optional Dashboard widgets** (OPNsense 24.7+ / 26.x widget API):
+  - **Huawei Fibre Modem** — compact overview (PON state, Rx/Tx power, temp,
+    CPU/RAM, active LAN ports, uptime).
+  - **Huawei Fibre Modem (Optical)** — detailed optical & OLT telemetry.
+  - **Huawei Fibre Modem (Ports)** — per-port Ethernet link status and traffic.
+- **Modem management**: user log viewer with live search filter, status LED
+  on/off toggle, and ONT reboot with confirmation modal.
+- **Safe session & credential handling**: credentials are configured in the
+  OPNsense GUI (never hardcoded), stored in OPNsense `config.xml`, and
+  rendered to `/usr/local/etc/huawei-fibre-modem/config.json` with mode
+  `0600`. File-locked polling with configurable cache TTL and clean
+  login/logout per scrape avoids Huawei concurrent-session lockouts.
+- **OPNsense integrations**:
+  - **REST API** (`/api/huaweifibremodem/service/status`, `test`, `logs`,
+    `led`, `reboot`, `metrics`) protected by OPNsense ACLs.
+  - **Prometheus metrics** at `/api/huaweifibremodem/service/metrics`
+    (`text/plain; version=0.0.4`).
+  - **Cron integration**: exposes *Refresh Huawei Fibre Modem telemetry* in
+    **System → Settings → Cron**.
+
+## Install
+
+### 1. Plugin package
+
+Download `os-huawei-fibre-modem-*.pkg` from a GitHub Release (or install
+from the [opnsense-packages](https://github.com/hongkongkiwi-home/opnsense-packages)
+repository) and install on OPNsense:
+
+```sh
+pkg add os-huawei-fibre-modem-*.pkg
+```
+
+Or build the FreeBSD package locally:
+
+```sh
+./build.sh   # clones opnsense/plugins, drops net/huawei-fibre-modem in, runs make package
+```
+
+### 2. Reaching the modem (`192.168.100.1`)
+
+If your Huawei ONT is in bridge mode on WAN, ensure OPNsense has a route or
+Virtual IP (e.g. `192.168.100.2/24`) on the WAN interface so OPNsense can
+reach `http://192.168.100.1`.
+
+### 3. Configure
+
+1. Open **Services → Huawei Fibre Modem → Settings**.
+2. Check **Enable**, set **Modem URL** (default `http://192.168.100.1`), and
+   enter the modem **Username** and **Password** (typically printed on the
+   ONT's back label).
+3. Click **Save & Test Connection** to verify authentication and optical
+   telemetry.
+4. Open **Services → Huawei Fibre Modem → Status** to view live telemetry,
+   or add any of the three **Huawei Fibre Modem** widgets to your OPNsense
+   Dashboard.
+
+## API Endpoints
+
+All endpoints require standard OPNsense API authentication and the
+`Services: Huawei Fibre Modem` ACL privilege:
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/api/huaweifibremodem/service/status` | Cached JSON telemetry (`?force=1` bypasses cache) |
+| `POST` | `/api/huaweifibremodem/service/test` | Verify login and return summary + latency |
+| `GET` | `/api/huaweifibremodem/service/logs` | Fetch ONT user logs |
+| `POST` | `/api/huaweifibremodem/service/led` | Toggle ONT LEDs (`{"state": "on" \| "off"}`) |
+| `POST` | `/api/huaweifibremodem/service/reboot` | Reboot the ONT |
+| `GET` | `/api/huaweifibremodem/service/metrics` | Prometheus metrics exposition |
+
+## Development
+
+```
+Makefile                                         plugin port makefile (os-huawei-fibre-modem)
+src/opnsense/mvc/app/models/.../Settings.xml     OPNsense config.xml model, Menu, ACL
+src/opnsense/mvc/app/controllers/...             GUI & REST API controllers + form XML
+src/opnsense/mvc/app/views/...                   Status, Logs & Settings Volt views
+src/opnsense/scripts/.../huawei_ont.py           Zero-dependency Python 3 Huawei ONT client
+src/opnsense/service/conf/actions.d/...          configd actions + Cron hook
+src/opnsense/service/templates/...               Jinja2 template -> config.json (0600)
+src/opnsense/www/js/widgets/...                  3 optional OPNsense Dashboard widgets
+tests/test_huawei_ont.py                         Parser, metrics, and template unit tests
+build.sh                                         FreeBSD package builder
+```
+
+Run tests locally:
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+## License
+
+BSD 2-Clause License — see [LICENSE](LICENSE).

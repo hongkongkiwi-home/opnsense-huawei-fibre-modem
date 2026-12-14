@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (tarball — SHA-256 repo compatibility)
+        run: |
+          curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/archive/$GITHUB_REF_NAME.tar.gz" -o /tmp/src.tar.gz
+          tar xz -C "$GITHUB_WORKSPACE" --strip-components=1 -f /tmp/src.tar.gz
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+      - name: PHP syntax check
+        run: find src -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: XML well-formedness
+        run: |
+          python3 - <<'PYEOF'
+          import glob, xml.dom.minidom
+          files = glob.glob('src/**/*.xml', recursive=True)
+          assert files, 'no XML files found'
+          for f in files:
+              xml.dom.minidom.parse(f)
+          print(f'{len(files)} XML files OK')
+          PYEOF
+      - name: Unit and template tests
+        run: |
+          pip install jinja2
+          python3 -m unittest discover -s tests -v
+
+  plugin-package:
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - name: Checkout (tarball — SHA-256 repo compatibility)
+        run: |
+          curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/archive/$GITHUB_REF_NAME.tar.gz" -o /tmp/src.tar.gz
+          tar xz -C "$GITHUB_WORKSPACE" --strip-components=1 -f /tmp/src.tar.gz
+      - name: Build os-huawei-fibre-modem package on FreeBSD
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.2"
+          usesh: true
+          prepare: |
+            pkg install -y git
+          run: |
+            git clone --depth 1 https://github.com/opnsense/plugins /tmp/plugins
+            rm -rf /tmp/plugins/net/huawei-fibre-modem
+            cp -a "$GITHUB_WORKSPACE" /tmp/plugins/net/huawei-fibre-modem
+            rm -rf /tmp/plugins/net/huawei-fibre-modem/.git
+            make -C /tmp/plugins/net/huawei-fibre-modem package
+            mkdir -p "$GITHUB_WORKSPACE/artifacts"
+            cp /tmp/plugins/net/huawei-fibre-modem/work/pkg/*.pkg "$GITHUB_WORKSPACE/artifacts/" || true
+            ls -la "$GITHUB_WORKSPACE/artifacts"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: os-huawei-fibre-modem-package
+          path: artifacts/
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    needs: [plugin-package]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Attach package to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/os-huawei-fibre-modem-package/*.pkg
+      - name: Notify opnsense-packages catalog
+        env:
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+        run: |
+          if [ -z "$PACKAGES_TOKEN" ]; then
+            echo "PACKAGES_TOKEN not set; catalog refreshes on schedule."
+            exit 0
+          fi
+          curl -fsSL -X POST \
+            -H "Authorization: Bearer $PACKAGES_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/hongkongkiwi-home/opnsense-packages/dispatches \
+            -d '{"event_type":"pkg-published"}'

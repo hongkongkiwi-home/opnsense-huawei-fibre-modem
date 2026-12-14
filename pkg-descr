@@ -1,0 +1,11 @@
+os-huawei-fibre-modem connects OPNsense to Huawei EchoLife and OptiXstar
+fibre ONT modems (such as the HX8140Ts, HN8055Q, HG8040H, and HG8245H)
+over their local web interface.
+
+It exposes optical XGS-PON/GPON telemetry (Rx/Tx optical power, transceiver
+temperature, voltage, laser bias, OLT class, PON traffic), device info,
+per-port Ethernet link speeds and counters, user logs, LED control, ONT
+reboot, optional OPNsense Dashboard widgets, Cron integration, and a
+Prometheus-compatible metrics endpoint.
+
+WWW: https://github.com/hongkongkiwi-home/opnsense-huawei-fibre-modem

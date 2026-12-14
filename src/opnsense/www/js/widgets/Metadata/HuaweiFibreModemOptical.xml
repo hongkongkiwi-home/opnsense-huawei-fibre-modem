@@ -1,0 +1,21 @@
+<metadata>
+    <huaweifibremodemoptical>
+        <filename>HuaweiFibreModemOptical.js</filename>
+        <endpoints>
+            <endpoint>/api/huaweifibremodem/service/status</endpoint>
+        </endpoints>
+        <translations>
+            <title>Huawei Fibre Modem (Optical)</title>
+            <status>Status</status>
+            <unavailable>Unavailable</unavailable>
+            <rx_power>Rx Power</rx_power>
+            <tx_power>Tx Power</tx_power>
+            <olt>OLT Class / Tx</olt>
+            <temperature>Temperature</temperature>
+            <voltage>Supply Voltage</voltage>
+            <bias>Laser Bias</bias>
+            <wavelength>Wavelengths</wavelength>
+            <traffic>PON Traffic</traffic>
+        </translations>
+    </huaweifibremodemoptical>
+</metadata>

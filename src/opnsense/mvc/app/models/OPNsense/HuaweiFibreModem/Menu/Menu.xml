@@ -1,0 +1,8 @@
+<menu>
+    <Services>
+        <HuaweiFibreModem VisibleName="Huawei Fibre Modem" cssClass="fa fa-signal fa-fw">
+            <Status VisibleName="Status" order="10" url="/ui/huaweifibremodem"/>
+            <Settings VisibleName="Settings" order="20" url="/ui/huaweifibremodem/index/settings"/>
+        </HuaweiFibreModem>
+    </Services>
+</menu>
