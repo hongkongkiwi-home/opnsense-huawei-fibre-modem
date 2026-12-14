@@ -12,8 +12,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout (tarball — SHA-256 repo compatibility)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/archive/$GITHUB_REF_NAME.tar.gz" -o /tmp/src.tar.gz
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" -o /tmp/src.tar.gz
           tar xz -C "$GITHUB_WORKSPACE" --strip-components=1 -f /tmp/src.tar.gz
       - uses: shivammathur/setup-php@v2
         with:
@@ -40,8 +43,11 @@ jobs:
     needs: lint
     steps:
       - name: Checkout (tarball — SHA-256 repo compatibility)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/archive/$GITHUB_REF_NAME.tar.gz" -o /tmp/src.tar.gz
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" -o /tmp/src.tar.gz
           tar xz -C "$GITHUB_WORKSPACE" --strip-components=1 -f /tmp/src.tar.gz
       - name: Build os-huawei-fibre-modem package on FreeBSD
         uses: vmactions/freebsd-vm@v1
