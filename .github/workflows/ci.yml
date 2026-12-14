@@ -25,7 +25,17 @@ jobs:
         run: find src -name '*.php' -print0 | xargs -0 -n1 php -l
       - name: XML well-formedness
         run: |
-          xmllint --noout $(find src -name '*.xml')
+          php -r '
+          $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("src"));
+          $n = 0;
+          foreach ($it as $f) {
+              if ($f->getExtension() !== "xml") continue;
+              $dom = new DOMDocument();
+              if (!$dom->load($f->getPathname())) { exit(1); }
+              $n++;
+          }
+          echo "$n XML files OK\n";
+          '
       - name: Rust unit tests
         run: cargo test --manifest-path cli/Cargo.toml
 
