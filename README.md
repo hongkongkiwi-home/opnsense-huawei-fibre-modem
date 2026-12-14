@@ -118,21 +118,21 @@ All endpoints require standard OPNsense API authentication and the
 
 ```
 Makefile                                         plugin port makefile (os-huawei-fibre-modem)
+cli/                                             Pure-Rust Huawei ONT CLI binary (huawei-fibre-modem)
+src/etc/inc/plugins.inc.d/huaweifibremodem.inc   OPNsense syslog & HA XMLRPC sync hooks
 src/opnsense/mvc/app/models/.../Settings.xml     OPNsense config.xml model, Menu, ACL
 src/opnsense/mvc/app/controllers/...             GUI & REST API controllers + form XML
-src/opnsense/mvc/app/views/...                   Status, Logs & Settings Volt views
-src/opnsense/scripts/.../huawei_ont.py           Zero-dependency Python 3 Huawei ONT client
+src/opnsense/mvc/app/views/...                   Status, Provisioning, Diagnostics, Controls & Settings Volt views
 src/opnsense/service/conf/actions.d/...          configd actions + Cron hook
 src/opnsense/service/templates/...               Jinja2 template -> config.json (0600)
 src/opnsense/www/js/widgets/...                  3 optional OPNsense Dashboard widgets
-tests/test_huawei_ont.py                         Parser, metrics, and template unit tests
 build.sh                                         FreeBSD package builder
 ```
 
 Run tests locally:
 
 ```sh
-python3 -m unittest discover -s tests -v
+cargo test --manifest-path cli/Cargo.toml
 ```
 
 ## License

@@ -1,7 +1,8 @@
-__pycache__/
-*.pyc
 .DS_Store
 work/
 artifacts/
 *.pkg
 /config.json
+target/
+cli/target/
+src/bin/
