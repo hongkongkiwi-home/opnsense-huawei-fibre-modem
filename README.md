@@ -25,11 +25,12 @@ Package name: `os-huawei-fibre-modem` (plugin directory
 - **Ethernet ports**: per-port link status, negotiated speed
   (10M / 100M / 1G / 2.5G / 5G / 10G / 25G), duplex, 64-bit Rx/Tx byte and
   packet counters, and bad-byte counts.
-- **Three optional Dashboard widgets** (OPNsense 24.7+ / 26.x widget API):
+- **Four optional Dashboard widgets** (OPNsense 24.7+ / 26.x widget API):
   - **Huawei Fibre Modem** — compact overview (PON state, Rx/Tx power, temp,
     CPU/RAM, active LAN ports, uptime).
   - **Huawei Fibre Modem (Optical)** — detailed optical & OLT telemetry.
   - **Huawei Fibre Modem (Ports)** — per-port Ethernet link status and traffic.
+  - **Huawei Fibre Modem (VoIP)** — SIP/H.248 voice line registration & call state.
 - **Modem management & diagnostics**: user log viewer with live search
   filter, status LED on/off toggle, ONT reboot with confirmation modal,
   and one-click diagnostics JSON export.
@@ -107,6 +108,8 @@ All endpoints require standard OPNsense API authentication and the
 | `POST` | `/api/huaweifibremodem/service/ledScheduleDel` | Remove an LED-off schedule rule |
 | `GET` | `/api/huaweifibremodem/service/diagnose` | Run Huawei one-click ONT self-diagnosis |
 | `POST` | `/api/huaweifibremodem/service/ping` | Run ping diagnostic directly from the ONT |
+| `POST` | `/api/huaweifibremodem/service/traceroute` | Run traceroute diagnostic directly from the ONT |
+| `POST` | `/api/huaweifibremodem/service/nslookup` | Run DNS NSLookup directly from the ONT |
 | `GET` | `/api/huaweifibremodem/service/backupConfig` | Download ONT configuration backup (`hw_ctree.xml`) |
 | `POST` | `/api/huaweifibremodem/service/changePassword` | Rotate ONT web password & OPNsense stored credential |
 | `POST` | `/api/huaweifibremodem/service/autoReboot` | Update ONT scheduled auto-reboot policy |

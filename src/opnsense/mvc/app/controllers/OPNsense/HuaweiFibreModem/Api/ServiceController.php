@@ -166,6 +166,44 @@ class ServiceController extends ApiControllerBase
         return $this->decodeJsonOutput((string)$backend->configdpRun('huaweifibremodem ping', [$host, (string)$count]));
     }
 
+    public function tracerouteAction()
+    {
+        if (!$this->request->isPost()) {
+            return ['ok' => false, 'error' => 'POST required'];
+        }
+        $body = json_decode($this->request->getRawBody(), true);
+        if (!is_array($body)) {
+            $body = $this->request->getPost();
+        }
+        $host = trim((string)($body['host'] ?? ''));
+        if (!preg_match('/^[a-zA-Z0-9._:\-]{1,128}$/', $host)) {
+            return ['ok' => false, 'error' => 'Invalid host or IP address.'];
+        }
+        $backend = new Backend();
+        return $this->decodeJsonOutput((string)$backend->configdpRun('huaweifibremodem traceroute', [$host]));
+    }
+
+    public function nslookupAction()
+    {
+        if (!$this->request->isPost()) {
+            return ['ok' => false, 'error' => 'POST required'];
+        }
+        $body = json_decode($this->request->getRawBody(), true);
+        if (!is_array($body)) {
+            $body = $this->request->getPost();
+        }
+        $host = trim((string)($body['host'] ?? ''));
+        $dns = trim((string)($body['dns_server'] ?? ''));
+        if (!preg_match('/^[a-zA-Z0-9._:\-]{1,128}$/', $host)) {
+            return ['ok' => false, 'error' => 'Invalid hostname.'];
+        }
+        if ($dns !== '' && !preg_match('/^[a-zA-Z0-9._:\-]{1,64}$/', $dns)) {
+            return ['ok' => false, 'error' => 'Invalid DNS server address.'];
+        }
+        $backend = new Backend();
+        return $this->decodeJsonOutput((string)$backend->configdpRun('huaweifibremodem nslookup', [$host, $dns]));
+    }
+
     public function backupConfigAction()
     {
         $backend = new Backend();

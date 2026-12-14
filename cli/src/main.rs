@@ -459,15 +459,57 @@ impl HuaweiClient {
         Ok(self.get("/html/ssmp/common/GetRandToken.asp")?.trim().to_string())
     }
 
+    fn get_any(&mut self, paths: &[&str]) -> Result<String, String> {
+        let mut last_err = String::from("No endpoints specified");
+        for path in paths {
+            match self.get(path) {
+                Ok(body) if !body.is_empty() => return Ok(body),
+                Ok(_) => last_err = format!("Empty response from {path}"),
+                Err(e) => last_err = e,
+            }
+        }
+        Err(last_err)
+    }
+
     fn fetch_status(&mut self, temp_warn: f64, temp_crit: f64) -> Result<StatusPayload, String> {
-        let optic_html = self.get("/html/amp/opticinfo/opticinfo.asp")?;
-        let device_html = self.get("/html/ssmp/deviceinfo/deviceinfo.asp")?;
-        let eth_html = self.get("/html/amp/ethinfo/ethinfo.asp")?;
+        let optic_res = self.get_any(&[
+            "/html/amp/opticinfo/opticinfo.asp",
+            "/html/amp/opticinfo/opticinfo_gpon.asp",
+        ]);
+        let device_res = self.get_any(&[
+            "/html/ssmp/deviceinfo/deviceinfo.asp",
+            "/html/ssmp/deviceinfo/deviceinfo_ap.asp",
+        ]);
+        let eth_res = self.get_any(&[
+            "/html/amp/ethinfo/ethinfo.asp",
+            "/html/amp/ethinfo/ethinfo_ap.asp",
+        ]);
+        if optic_res.is_err() && device_res.is_err() && eth_res.is_err() {
+            return Err(device_res.unwrap_err());
+        }
+        let optical = optic_res
+            .map(|h| parse_optic_page(&h, temp_warn, temp_crit))
+            .unwrap_or_else(|_| OpticalInfo {
+                link_status: "unsupported".into(),
+                temp_warn_c: temp_warn,
+                temp_crit_c: temp_crit,
+                temp_status: "unknown".into(),
+                ..Default::default()
+            });
+        let device = device_res
+            .map(|h| parse_device_page(&h))
+            .unwrap_or_else(|_| DeviceInfo {
+                uptime_human: "Unknown".into(),
+                pon_state: "Unknown".into(),
+                ..Default::default()
+            });
+        let ports = eth_res.map(|h| parse_eth_page(&h)).unwrap_or_default();
+
         let led = self
             .get("/html/ssmp/ledcfg/ledcfg.asp")
             .map(|h| parse_led_page(&h))
             .unwrap_or_else(|_| LedInfo {
-                mode_text: "unknown".into(),
+                mode_text: "unsupported".into(),
                 ..Default::default()
             });
         let auto_reboot = self
@@ -475,7 +517,10 @@ impl HuaweiClient {
             .map(|h| parse_autoreboot_page(&h))
             .unwrap_or_default();
         let ont_auth = self
-            .get("/html/amp/ontauth/passwordcommon.asp")
+            .get_any(&[
+                "/html/amp/ontauth/passwordcommon.asp",
+                "/html/amp/ontauth/password.asp",
+            ])
             .map(|h| parse_ont_auth_page(&h))
             .unwrap_or_default();
         let lan_dhcp = self
@@ -503,10 +548,16 @@ impl HuaweiClient {
             }
             Err(_) => VoipInfo::default(),
         };
-
         let wan_connections = self
             .get("/html/bbsp/common/wan_list_info.asp")
             .map(|h| parse_wan_list_page(&h))
+            .unwrap_or_default();
+        let lan_clients = self
+            .get_any(&[
+                "/html/bbsp/common/GetLanUserDevInfo.asp",
+                "/html/bbsp/userdevinfo/getuserdevinfo.asp",
+            ])
+            .map(|h| parse_lan_clients_page(&h))
             .unwrap_or_default();
 
         Ok(StatusPayload {
@@ -514,9 +565,9 @@ impl HuaweiClient {
             timestamp: now_ts(),
             cached: false,
             modem_url: self.base_url.clone(),
-            device: parse_device_page(&device_html),
-            optical: parse_optic_page(&optic_html, temp_warn, temp_crit),
-            ports: parse_eth_page(&eth_html),
+            device,
+            optical,
+            ports,
             led,
             auto_reboot,
             provisioning: ProvisioningInfo {
@@ -525,12 +576,16 @@ impl HuaweiClient {
                 mac_filter,
                 voip,
                 wan_connections,
+                lan_clients,
             },
         })
     }
 
     fn fetch_logs(&mut self) -> Result<serde_json::Value, String> {
-        let html = self.get("/html/ssmp/userlog/normallogview.asp")?;
+        let html = self.get_any(&[
+            "/html/ssmp/userlog/normallogview.asp",
+            "/html/ssmp/userlog/logview.asp",
+        ])?;
         let lines = parse_userlog_page(&html);
         Ok(serde_json::json!({
             "ok": true,
@@ -624,6 +679,65 @@ impl HuaweiClient {
             }
         }
         Ok(serde_json::json!({"ok": true, "ping": res}))
+    }
+
+    fn run_traceroute(&mut self, host: &str) -> Result<serde_json::Value, String> {
+        let re = Regex::new(r"^[a-zA-Z0-9._:\-]{1,128}$").unwrap();
+        if !re.is_match(host) {
+            return Err("Invalid host or IP address.".into());
+        }
+        let html = self.get("/html/bbsp/maintenance/diagnosecommon.asp")?;
+        let tok = self.get_page_token(&html, "onttoken")?;
+        self.post_text(
+            "/html/bbsp/maintenance/complex.cgi?x=InternetGatewayDevice.TraceRouteDiagnostics&RequestFile=html/bbsp/maintenance/diagnosecommon.asp",
+            &[
+                ("x.DiagnosticsState", "Requested"),
+                ("x.Host", host),
+                ("x.DataBlockSize", "38"),
+                ("x.X_HW_Token", &tok),
+            ],
+            None,
+        )?;
+        let mut res = serde_json::json!({"state": "Requested", "hops": []});
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_secs(1));
+            if let Ok(poll_html) = self.get("/html/bbsp/maintenance/diagnosecommon.asp") {
+                res = parse_traceroute_result_page(&poll_html);
+                let st = res["state"].as_str().unwrap_or("");
+                if !matches!(st, "Requested" | "NONE" | "None" | "") {
+                    break;
+                }
+            }
+        }
+        Ok(serde_json::json!({"ok": true, "host": host, "traceroute": res}))
+    }
+
+    fn run_nslookup(&mut self, host: &str, dns_server: Option<&str>) -> Result<serde_json::Value, String> {
+        let re = Regex::new(r"^[a-zA-Z0-9._:\-]{1,128}$").unwrap();
+        if !re.is_match(host) {
+            return Err("Invalid hostname.".into());
+        }
+        let html = self.get("/html/bbsp/maintenance/diagnosecommon.asp")?;
+        let tok = self.get_page_token(&html, "onttoken")?;
+        let mut params = vec![
+            ("x.DiagnosticsState", "Requested"),
+            ("x.HostName", host),
+            ("x.X_HW_Token", tok.as_str()),
+        ];
+        if let Some(dns) = dns_server {
+            if !dns.is_empty() && re.is_match(dns) {
+                params.push(("x.DNSServer", dns));
+            }
+        }
+        self.post_text(
+            "/html/bbsp/maintenance/complex.cgi?x=InternetGatewayDevice.DNS.Diagnostics.NSLookupDiagnostics&RequestFile=html/bbsp/maintenance/diagnosecommon.asp",
+            &params,
+            None,
+        )?;
+        std::thread::sleep(Duration::from_secs(2));
+        let poll_html = self.get("/html/bbsp/maintenance/diagnosecommon.asp")?;
+        let res = parse_nslookup_result_page(&poll_html);
+        Ok(serde_json::json!({"ok": true, "host": host, "nslookup": res}))
     }
 
     fn download_config_backup(&mut self) -> Result<serde_json::Value, String> {
@@ -927,6 +1041,19 @@ fn main() {
                 }
                 let count = args.get(1).and_then(|s| s.parse::<i64>().ok()).unwrap_or(4);
                 Ok(client.run_ping(&args[0], count)?.to_string())
+            }
+            "traceroute" => {
+                if args.is_empty() {
+                    return Err("Expected target host/IP.".into());
+                }
+                Ok(client.run_traceroute(&args[0])?.to_string())
+            }
+            "nslookup" => {
+                if args.is_empty() {
+                    return Err("Expected hostname.".into());
+                }
+                let dns = args.get(1).map(|s| s.as_str());
+                Ok(client.run_nslookup(&args[0], dns)?.to_string())
             }
             "backup-config" => Ok(client.download_config_backup()?.to_string()),
             "save-config" => Ok(client.save_config()?.to_string()),

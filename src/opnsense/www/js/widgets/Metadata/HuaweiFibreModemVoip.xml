@@ -1,0 +1,18 @@
+<metadata>
+    <huaweifibremodemvoip>
+        <filename>HuaweiFibreModemVoip.js</filename>
+        <link>/ui/huaweifibremodem</link>
+        <endpoints>
+            <endpoint>/api/huaweifibremodem/service/status</endpoint>
+        </endpoints>
+        <translations>
+            <title>Huawei Fibre Modem (VoIP)</title>
+            <unavailable>Unavailable</unavailable>
+            <none>No VoIP lines</none>
+            <port>Port</port>
+            <number>Number</number>
+            <status>Status</status>
+            <call_state>Call State</call_state>
+        </translations>
+    </huaweifibremodemvoip>
+</metadata>

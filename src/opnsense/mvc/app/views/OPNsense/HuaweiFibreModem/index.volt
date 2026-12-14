@@ -168,6 +168,11 @@ $(document).ready(function() {
         $('#prov_wan_table tbody').html(wans.length
             ? wans.map(w => '<tr><td>' + escapeHtml(w.conn_type) + '</td><td>' + escapeHtml(w.mode || '-') + '</td><td>' + escapeHtml(w.status || '-') + '</td><td><code>' + escapeHtml(w.ip_address || '-') + '</code></td><td>' + escapeHtml(w.vlan_id || '-') + '</td><td>' + escapeHtml(w.service_list || '-') + '</td></tr>').join('')
             : '<tr><td colspan="6" class="text-muted">{{ lang._("Transparent L2 bridge mode (no L3 WAN connections configured on ONT).") }}</td></tr>');
+
+        const clients = prov.lan_clients || [];
+        $('#prov_clients_table tbody').html(clients.length
+            ? clients.map(c => '<tr><td>' + escapeHtml(c.hostname || '-') + '</td><td><code>' + escapeHtml(c.ip_address || '-') + '</code></td><td><code>' + escapeHtml(c.mac_address || '-') + '</code></td><td>' + escapeHtml(c.port || '-') + '</td><td>' + escapeHtml(c.status || '-') + '</td></tr>').join('')
+            : '<tr><td colspan="5" class="text-muted">{{ lang._("No LAN clients reported (expected in transparent bridge mode).") }}</td></tr>');
     }
 
     function loadStatus(force) {
@@ -425,6 +430,47 @@ $(document).ready(function() {
         });
     });
 
+    $('#btn_run_traceroute').click(function() {
+        const host = ($('#trace_host').val() || '').trim();
+        if (!host) return;
+        $('#trace_output').text('{{ lang._("Running traceroute from ONT (may take up to 20s)...") }}');
+        ajaxCall('/api/huaweifibremodem/service/traceroute', {host: host}, function(data) {
+            if (!data || !data.ok) {
+                $('#trace_output').text((data && data.error) || '{{ lang._("Traceroute failed.") }}');
+                return;
+            }
+            const t = data.traceroute || {};
+            const hops = t.hops || [];
+            const lines = ['State: ' + (t.state || '-') + '  Host: ' + (data.host || host)];
+            if (hops.length === 0) {
+                lines.push('(No hops returned — ONT may be in L2 bridge mode without a default gateway)');
+            } else {
+                hops.forEach((h, i) => lines.push((i + 1) + '. ' + (h.address || h.host || '*') + '  ' + (h.rtt_ms || '-') + ' ms'));
+            }
+            $('#trace_output').text(lines.join('\n'));
+        });
+    });
+
+    $('#btn_run_nslookup').click(function() {
+        const host = ($('#ns_host').val() || '').trim();
+        const dns_server = ($('#ns_server').val() || '').trim();
+        if (!host) return;
+        $('#ns_output').text('{{ lang._("Running NSLookup from ONT...") }}');
+        ajaxCall('/api/huaweifibremodem/service/nslookup', {host: host, dns_server: dns_server}, function(data) {
+            if (!data || !data.ok) {
+                $('#ns_output').text((data && data.error) || '{{ lang._("NSLookup failed.") }}');
+                return;
+            }
+            const ns = data.nslookup || {};
+            const ans = ns.answers || [];
+            if (ans.length === 0) {
+                $('#ns_output').text('No DNS answers returned (ONT may be in L2 bridge mode without DNS).');
+                return;
+            }
+            $('#ns_output').text(ans.map(a => (a.host || host) + ' -> ' + (a.ips || '-') + ' (' + (a.status || '-') + ')').join('\n'));
+        });
+    });
+
     $('#btn_reboot').click(function() {
         BootstrapDialog.confirm({
             title: '{{ lang._("Reboot Huawei Fibre Modem") }}',
@@ -605,6 +651,11 @@ $(document).ready(function() {
                     <thead><tr><th>{{ lang._('Type') }}</th><th>{{ lang._('Mode') }}</th><th>{{ lang._('Status') }}</th><th>{{ lang._('IP Address') }}</th><th>{{ lang._('VLAN') }}</th><th>{{ lang._('Service') }}</th></tr></thead>
                     <tbody><tr><td colspan="6" class="text-muted">{{ lang._('Loading...') }}</td></tr></tbody>
                 </table>
+                <h4>{{ lang._('Connected LAN Clients (Router Mode)') }}</h4>
+                <table id="prov_clients_table" class="table table-striped table-condensed">
+                    <thead><tr><th>{{ lang._('Hostname') }}</th><th>{{ lang._('IP Address') }}</th><th>{{ lang._('MAC Address') }}</th><th>{{ lang._('Port') }}</th><th>{{ lang._('Status') }}</th></tr></thead>
+                    <tbody><tr><td colspan="5" class="text-muted">{{ lang._('Loading...') }}</td></tr></tbody>
+                </table>
             </div>
         </div>
     </div>
@@ -627,6 +678,25 @@ $(document).ready(function() {
                     <button id="btn_run_ping" class="btn btn-primary btn-sm" type="button"><i class="fa fa-exchange"></i> {{ lang._('Ping from ONT') }}</button>
                 </div>
                 <pre id="ping_output" style="min-height:95px; font-size:12px;">{{ lang._('Enter a host or IP and click Ping from ONT.') }}</pre>
+            </div>
+        </div>
+        <div class="row" style="margin-top: 12px;">
+            <div class="col-md-6">
+                <h4>{{ lang._('ONT Traceroute') }}</h4>
+                <div class="form-inline" style="margin-bottom:10px;">
+                    <input type="text" id="trace_host" class="form-control input-sm" placeholder="1.1.1.1" style="width:200px;"/>
+                    <button id="btn_run_traceroute" class="btn btn-primary btn-sm" type="button"><i class="fa fa-sitemap"></i> {{ lang._('Traceroute') }}</button>
+                </div>
+                <pre id="trace_output" style="min-height:85px; font-size:12px;">{{ lang._('Enter a host or IP and click Traceroute.') }}</pre>
+            </div>
+            <div class="col-md-6">
+                <h4>{{ lang._('ONT NSLookup') }}</h4>
+                <div class="form-inline" style="margin-bottom:10px;">
+                    <input type="text" id="ns_host" class="form-control input-sm" placeholder="example.com" style="width:160px;"/>
+                    <input type="text" id="ns_server" class="form-control input-sm" placeholder="DNS (optional)" style="width:130px;"/>
+                    <button id="btn_run_nslookup" class="btn btn-primary btn-sm" type="button"><i class="fa fa-search"></i> {{ lang._('Lookup') }}</button>
+                </div>
+                <pre id="ns_output" style="min-height:85px; font-size:12px;">{{ lang._('Enter a hostname and click Lookup.') }}</pre>
             </div>
         </div>
     </div>

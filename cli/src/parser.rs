@@ -181,12 +181,23 @@ pub struct WanConnectionInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LanClientInfo {
+    pub ip_address: String,
+    pub mac_address: String,
+    pub port: String,
+    pub status: String,
+    pub hostname: String,
+    pub port_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ProvisioningInfo {
     pub ont_auth: OntAuthInfo,
     pub lan_dhcp: LanDhcpInfo,
     pub mac_filter: MacFilterInfo,
     pub voip: VoipInfo,
     pub wan_connections: Vec<WanConnectionInfo>,
+    pub lan_clients: Vec<LanClientInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -742,6 +753,72 @@ pub fn parse_wan_list_page(html: &str) -> Vec<WanConnectionInfo> {
     out
 }
 
+pub fn parse_lan_clients_page(html: &str) -> Vec<LanClientInfo> {
+    let mut out = Vec::new();
+    for cap in Regex::new(r"new\s+USERDevice\(([^)]+)\)").unwrap().captures_iter(html) {
+        let args = parse_js_args(&cap[1]);
+        if args.len() >= 10 && !args[0].is_empty() && (!args[1].is_empty() || !args[2].is_empty()) {
+            out.push(LanClientInfo {
+                ip_address: args[1].clone(),
+                mac_address: args[2].clone(),
+                port: args[3].clone(),
+                status: args[6].clone(),
+                port_type: args[7].clone(),
+                hostname: args[9].clone(),
+            });
+        }
+    }
+    out
+}
+
+pub fn parse_traceroute_result_page(html: &str) -> serde_json::Value {
+    let state = Regex::new(r"new\s+TracertResultClass\(([^)]+)\)")
+        .unwrap()
+        .captures(html)
+        .and_then(|c| parse_js_args(&c[1]).get(1).cloned())
+        .unwrap_or_else(|| "Unknown".to_string());
+    let mut hops = Vec::new();
+    for cap in Regex::new(r"new\s+(?:HopResultClass|RouteHopsClass|stRouteHops)\(([^)]+)\)")
+        .unwrap()
+        .captures_iter(html)
+    {
+        let args = parse_js_args(&cap[1]);
+        if args.len() >= 4 && !args[0].is_empty() {
+            hops.push(serde_json::json!({
+                "host": args[1],
+                "address": args[2],
+                "rtt_ms": args[3],
+            }));
+        }
+    }
+    serde_json::json!({
+        "state": state,
+        "hops": hops,
+    })
+}
+
+pub fn parse_nslookup_result_page(html: &str) -> serde_json::Value {
+    let mut answers = Vec::new();
+    for cap in Regex::new(r"new\s+(?:NslookupResultClass|stNslookupResult|ResultClass)\(([^)]+)\)")
+        .unwrap()
+        .captures_iter(html)
+    {
+        let args = parse_js_args(&cap[1]);
+        if args.len() >= 5 && !args[0].is_empty() {
+            answers.push(serde_json::json!({
+                "status": args[1],
+                "answer_type": args[2],
+                "host": args[3],
+                "ips": args[4],
+            }));
+        }
+    }
+    serde_json::json!({
+        "count": answers.len(),
+        "answers": answers,
+    })
+}
+
 pub fn parse_userlog_page(html: &str) -> Vec<String> {
     let re = Regex::new(r#"getElementById\(["']logarea["']\)\.value\s*=\s*['"]([^'"]*)['"]"#).unwrap();
     let Some(c) = re.captures(html) else {
@@ -1003,5 +1080,12 @@ new LANStats("InternetGatewayDevice.X_HW_DEBUG.AMP.LANPort.1.Statistics","100","
         assert!(voip.lines[0].up);
         assert_eq!(voip.lines[0].call_state, "Idle");
         assert_eq!(voip.lines[0].register_error, "-");
+
+        let clients = parse_lan_clients_page(
+            r#"new USERDevice("d.1","192.168.100.2","aa:bb:cc:dd:ee:ff","LAN1","Static","PC","ONLINE","ETH","100","opnsense")"#,
+        );
+        assert_eq!(clients.len(), 1);
+        assert_eq!(clients[0].hostname, "opnsense");
+        assert_eq!(clients[0].ip_address, "192.168.100.2");
     }
 }
