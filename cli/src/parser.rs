@@ -153,10 +153,40 @@ pub struct MacFilterInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct VoipLineInfo {
+    pub domain: String,
+    pub directory_number: String,
+    pub phy_port: String,
+    pub status: String,
+    pub up: bool,
+    pub call_state: String,
+    pub register_error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct VoipInfo {
+    pub protocol: String,
+    pub lines: Vec<VoipLineInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WanConnectionInfo {
+    pub domain: String,
+    pub conn_type: String,
+    pub status: String,
+    pub mode: String,
+    pub ip_address: String,
+    pub vlan_id: String,
+    pub service_list: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ProvisioningInfo {
     pub ont_auth: OntAuthInfo,
     pub lan_dhcp: LanDhcpInfo,
     pub mac_filter: MacFilterInfo,
+    pub voip: VoipInfo,
+    pub wan_connections: Vec<WanConnectionInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -660,6 +690,58 @@ pub fn parse_mac_filter_page(html: &str) -> MacFilterInfo {
     }
 }
 
+pub fn parse_voip_protocol(html: &str) -> String {
+    Regex::new(r#"var\s+SigProtol\s*=\s*['"]([^'"]+)['"]"#)
+        .unwrap()
+        .captures(html)
+        .map(|c| c[1].to_uppercase())
+        .unwrap_or_else(|| "SIP".to_string())
+}
+
+pub fn parse_voip_page(html: &str, protocol: &str) -> VoipInfo {
+    let mut lines = Vec::new();
+    for cap in Regex::new(r"new\s+stLine\(([^)]+)\)").unwrap().captures_iter(html) {
+        let args = parse_js_args(&cap[1]);
+        if args.len() >= 6 && !args[0].is_empty() {
+            let up = args[3].eq_ignore_ascii_case("Up") || args[3].eq_ignore_ascii_case("Registered");
+            lines.push(VoipLineInfo {
+                domain: args[0].clone(),
+                directory_number: args[1].clone(),
+                phy_port: args[2].clone(),
+                status: args[3].clone(),
+                up,
+                call_state: args[4].clone(),
+                register_error: args[5].clone(),
+            });
+        }
+    }
+    VoipInfo {
+        protocol: protocol.to_string(),
+        lines,
+    }
+}
+
+pub fn parse_wan_list_page(html: &str) -> Vec<WanConnectionInfo> {
+    let mut out = Vec::new();
+    let re = Regex::new(r"new\s+(WanIP|WanPPP)\(([^)]+)\)").unwrap();
+    for cap in re.captures_iter(html) {
+        let conn_type = if &cap[1] == "WanPPP" { "PPPoE" } else { "IPoE/Bridge" }.to_string();
+        let args = parse_js_args(&cap[2]);
+        if args.len() >= 12 && !args[0].is_empty() {
+            out.push(WanConnectionInfo {
+                domain: args[0].clone(),
+                conn_type,
+                status: args.get(1).cloned().unwrap_or_default(),
+                mode: args.get(2).cloned().unwrap_or_default(),
+                ip_address: args.get(3).cloned().unwrap_or_default(),
+                vlan_id: args.get(10).cloned().unwrap_or_default(),
+                service_list: args.get(11).cloned().unwrap_or_default(),
+            });
+        }
+    }
+    out
+}
+
 pub fn parse_userlog_page(html: &str) -> Vec<String> {
     let re = Regex::new(r#"getElementById\(["']logarea["']\)\.value\s*=\s*['"]([^'"]*)['"]"#).unwrap();
     let Some(c) = re.captures(html) else {
@@ -834,6 +916,11 @@ pub fn format_prometheus_metrics(status: Option<&StatusPayload>) -> String {
         gauge("huawei_ont_eth_tx_bytes", "Ethernet port transmitted bytes", p.tx_bytes as f64, Some(&plbl));
     }
 
+    for (idx, line) in st.provisioning.voip.lines.iter().enumerate() {
+        let vlbl = format!("line=\"{}\",port=\"{}\"", idx + 1, line.phy_port);
+        gauge("huawei_ont_voip_line_up", "VoIP line registration status", if line.up { 1.0 } else { 0.0 }, Some(&vlbl));
+    }
+
     let _unused: HashMap<String, String> = HashMap::new();
     lines.join("\n") + "\n"
 }
@@ -905,5 +992,16 @@ new LANStats("InternetGatewayDevice.X_HW_DEBUG.AMP.LANPort.1.Statistics","100","
             r#"new SelfTestResultClass("d","OK","NoCheck","NoCheck","OK","OK","OK","OK","OK","OK","NoCheck","NoCheck","NoCheck","NoCheck")"#,
         );
         assert_eq!(diag["all_passed"], true);
+
+        let proto = parse_voip_protocol("var SigProtol = 'SIP';");
+        assert_eq!(proto, "SIP");
+        let voip = parse_voip_page(
+            r#"new stLine("InternetGatewayDevice.Services.VoiceService.1.VoiceProfile.1.Line.1","12345678","1","Up","Idle","\x2d")"#,
+            &proto,
+        );
+        assert_eq!(voip.lines.len(), 1);
+        assert!(voip.lines[0].up);
+        assert_eq!(voip.lines[0].call_state, "Idle");
+        assert_eq!(voip.lines[0].register_error, "-");
     }
 }

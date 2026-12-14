@@ -489,6 +489,25 @@ impl HuaweiClient {
                 mode: "Blacklist".into(),
                 ..Default::default()
             });
+        let voip = match self.get("/html/voip/status/voipmaintain.asp") {
+            Ok(vh) => {
+                let proto = parse_voip_protocol(&vh);
+                let sub = if proto == "H248" || proto == "H.248" {
+                    "/html/voip/status/h248voipmaintain.asp"
+                } else {
+                    "/html/voip/status/sipvoipmaintain.asp"
+                };
+                self.get(sub)
+                    .map(|sh| parse_voip_page(&sh, &proto))
+                    .unwrap_or(VoipInfo { protocol: proto, lines: Vec::new() })
+            }
+            Err(_) => VoipInfo::default(),
+        };
+
+        let wan_connections = self
+            .get("/html/bbsp/common/wan_list_info.asp")
+            .map(|h| parse_wan_list_page(&h))
+            .unwrap_or_default();
 
         Ok(StatusPayload {
             ok: true,
@@ -504,6 +523,8 @@ impl HuaweiClient {
                 ont_auth,
                 lan_dhcp,
                 mac_filter,
+                voip,
+                wan_connections,
             },
         })
     }

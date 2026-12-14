@@ -156,6 +156,18 @@ $(document).ready(function() {
         const mf = prov.mac_filter || {};
         const mfRules = mf.rules || [];
         $('#prov_mac_summary').html((mf.enabled ? '<span class="label label-warning">Enabled</span>' : '<span class="label label-default">Disabled</span>') + ' &nbsp; Mode: <b>' + escapeHtml(mf.mode || 'Blacklist') + '</b> &nbsp; Rules: <b>' + mfRules.length + '</b>');
+
+        const voip = prov.voip || {};
+        const vLines = voip.lines || [];
+        $('#prov_voip_proto').text(voip.protocol || '-');
+        $('#prov_voip_table tbody').html(vLines.length
+            ? vLines.map(l => '<tr><td>TEL' + escapeHtml(l.phy_port || '1') + '</td><td><code>' + escapeHtml(l.directory_number || '-') + '</code></td><td>' + (l.up ? '<span class="label label-success">' + escapeHtml(l.status) + '</span>' : '<span class="label label-warning">' + escapeHtml(l.status || 'Down') + '</span>') + '</td><td>' + escapeHtml(l.call_state || '-') + '</td><td>' + escapeHtml(l.register_error || '-') + '</td></tr>').join('')
+            : '<tr><td colspan="5" class="text-muted">{{ lang._("No VoIP lines provisioned.") }}</td></tr>');
+
+        const wans = prov.wan_connections || [];
+        $('#prov_wan_table tbody').html(wans.length
+            ? wans.map(w => '<tr><td>' + escapeHtml(w.conn_type) + '</td><td>' + escapeHtml(w.mode || '-') + '</td><td>' + escapeHtml(w.status || '-') + '</td><td><code>' + escapeHtml(w.ip_address || '-') + '</code></td><td>' + escapeHtml(w.vlan_id || '-') + '</td><td>' + escapeHtml(w.service_list || '-') + '</td></tr>').join('')
+            : '<tr><td colspan="6" class="text-muted">{{ lang._("Transparent L2 bridge mode (no L3 WAN connections configured on ONT).") }}</td></tr>');
     }
 
     function loadStatus(force) {
@@ -579,6 +591,20 @@ $(document).ready(function() {
                 </table>
                 <h4>{{ lang._('MAC Filtering') }}</h4>
                 <div id="prov_mac_summary" style="padding: 6px 0;">-</div>
+            </div>
+        </div>
+        <div class="row" style="margin-top: 10px;">
+            <div class="col-md-12">
+                <h4>{{ lang._('VoIP / POTS Lines') }} <small class="text-muted">(<span id="prov_voip_proto">-</span>)</small></h4>
+                <table id="prov_voip_table" class="table table-striped table-condensed">
+                    <thead><tr><th>{{ lang._('Port') }}</th><th>{{ lang._('Number') }}</th><th>{{ lang._('Status') }}</th><th>{{ lang._('Call State') }}</th><th>{{ lang._('Register Error') }}</th></tr></thead>
+                    <tbody><tr><td colspan="5" class="text-muted">{{ lang._('Loading...') }}</td></tr></tbody>
+                </table>
+                <h4>{{ lang._('WAN Connections (Router / Bridge Mode)') }}</h4>
+                <table id="prov_wan_table" class="table table-striped table-condensed">
+                    <thead><tr><th>{{ lang._('Type') }}</th><th>{{ lang._('Mode') }}</th><th>{{ lang._('Status') }}</th><th>{{ lang._('IP Address') }}</th><th>{{ lang._('VLAN') }}</th><th>{{ lang._('Service') }}</th></tr></thead>
+                    <tbody><tr><td colspan="6" class="text-muted">{{ lang._('Loading...') }}</td></tr></tbody>
+                </table>
             </div>
         </div>
     </div>
