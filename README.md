@@ -9,11 +9,11 @@ optional Dashboard widgets directly in OPNsense.
 Package name: `os-huawei-fibre-modem` (plugin directory
 `net/huawei-fibre-modem` inside
 [opnsense/plugins](https://github.com/opnsense/plugins)). Part of the
-[hongkongkiwi-home](https://github.com/hongkongkiwi-home) OPNsense plugin
+[hongkongkiwi-opnsense](https://github.com/hongkongkiwi-opnsense) OPNsense plugin
 collection (unified package repo:
-[hongkongkiwi-home/opnsense-packages](https://github.com/hongkongkiwi-home/opnsense-packages)).
+[hongkongkiwi-opnsense/opnsense-packages](https://github.com/hongkongkiwi-opnsense/opnsense-packages)).
 
-[![CI](https://github.com/hongkongkiwi-home/opnsense-huawei-fibre-modem/actions/workflows/ci.yml/badge.svg)](https://github.com/hongkongkiwi-home/opnsense-huawei-fibre-modem/actions/workflows/ci.yml)
+[![CI](https://github.com/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem/actions/workflows/ci.yml/badge.svg)](https://github.com/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem/actions/workflows/ci.yml)
 
 ## Features
 
@@ -105,7 +105,7 @@ pkg add os-huawei-fibre-modem-*.pkg
 
 #### GitHub Releases
 
-Check the [GitHub Releases](https://github.com/hongkongkiwi-home/opnsense-huawei-fibre-modem/releases)
+Check the [GitHub Releases](https://github.com/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem/releases)
 page for prebuilt FreeBSD 14 CLI binaries (`huawei-fibre-modem-freebsd14-amd64`,
 `huawei-fibre-modem-freebsd14-arm64`, plus `.sha256` checksums) and, once
 attached to a release, prebuilt `os-huawei-fibre-modem-*.pkg` archives:
@@ -120,15 +120,15 @@ place it at `/usr/local/bin/huawei-fibre-modem` (`chmod 0755`).
 
 #### Unified `opnsense-packages` repository (upcoming)
 
-`os-huawei-fibre-modem` is **not yet live** in the
-[hongkongkiwi-home/opnsense-packages](https://github.com/hongkongkiwi-home/opnsense-packages)
-package catalog (releases up to `v0.7.0` publish standalone binaries rather
-than a cataloged `.pkg`). Once a `v*` `.pkg` release is published to
-`opnsense-packages`, you will be able to bootstrap the repository on OPNsense
-and install via `pkg`:
+`os-huawei-fibre-modem` is listed in the
+[hongkongkiwi-opnsense/opnsense-packages](https://github.com/hongkongkiwi-opnsense/opnsense-packages)
+catalog manifest, and becomes installable once a `v*` release attaches a
+`.pkg` archive (releases up to `v0.7.0` publish standalone binaries only).
+After that first `.pkg` release, bootstrap the repository on OPNsense and
+install via `pkg`:
 
 ```sh
-fetch -o /tmp/bootstrap.sh https://github.com/hongkongkiwi-home/opnsense-packages/releases/latest/download/bootstrap.sh && sh /tmp/bootstrap.sh
+fetch -o /tmp/bootstrap.sh https://github.com/hongkongkiwi-opnsense/opnsense-packages/releases/latest/download/bootstrap.sh && sh /tmp/bootstrap.sh
 pkg install os-huawei-fibre-modem
 ```
 
@@ -278,4 +278,4 @@ cargo test --manifest-path cli/Cargo.toml
 
 BSD 2-Clause License — see [LICENSE](LICENSE).
 
-More OPNsense plugins and homelab tools: [hongkongkiwi-home](https://github.com/hongkongkiwi-home) · [opnsense-packages](https://github.com/hongkongkiwi-home/opnsense-packages).
+More OPNsense plugins and homelab tools: [hongkongkiwi-opnsense](https://github.com/hongkongkiwi-opnsense) · [opnsense-packages](https://github.com/hongkongkiwi-opnsense/opnsense-packages).

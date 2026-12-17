@@ -154,5 +154,5 @@ jobs:
           curl -fsSL -X POST \
             -H "Authorization: Bearer $PACKAGES_TOKEN" \
             -H "Accept: application/vnd.github+json" \
-            https://api.github.com/repos/hongkongkiwi-home/opnsense-packages/dispatches \
+            https://api.github.com/repos/hongkongkiwi-opnsense/opnsense-packages/dispatches \
             -d '{"event_type":"pkg-published"}'
