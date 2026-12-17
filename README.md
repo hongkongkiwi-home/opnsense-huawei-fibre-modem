@@ -1,4 +1,29 @@
+<div align="center">
+
 # os-huawei-fibre-modem — Huawei Fibre Modem (ONT) for OPNsense
+
+**Huawei EchoLife & OptiXstar fibre ONT optical telemetry, Ethernet stats, controls, and dashboard widgets for OPNsense.**
+
+<p>
+  <a href="https://github.com/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem/actions/workflows/release.yml"><img src="https://github.com/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem/actions/workflows/release.yml/badge.svg" alt="CI Status" /></a>
+  <a href="https://github.com/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem/releases/latest"><img src="https://img.shields.io/github/v/release/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem?label=release" alt="Latest Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-BSD--2--Clause-blue.svg" alt="License: BSD-2-Clause" /></a>
+  <img src="https://img.shields.io/badge/OPNsense-24%20%2F%2025%20%2F%2026-D94F00.svg" alt="OPNsense 24 / 25 / 26" />
+  <img src="https://img.shields.io/badge/FreeBSD-14%20amd64-AB2B28.svg" alt="FreeBSD 14 amd64" />
+</p>
+
+<p>
+  <a href="#features">Features</a> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#3-configure">Configure</a> ·
+  <a href="#api-endpoints">API</a> ·
+  <a href="#development">Development</a> ·
+  <a href="#related-opnsense-plugins">Related</a>
+</p>
+
+</div>
+
+---
 
 An [OPNsense](https://opnsense.org) plugin that connects to Huawei EchoLife
 and OptiXstar fibre ONT modems (such as the **HX8140Ts**, HN8055Q, HG8040H,
@@ -12,8 +37,6 @@ Package name: `os-huawei-fibre-modem` (plugin directory
 [hongkongkiwi-opnsense](https://github.com/hongkongkiwi-opnsense) OPNsense plugin
 collection (unified package repo:
 [hongkongkiwi-opnsense/opnsense-packages](https://github.com/hongkongkiwi-opnsense/opnsense-packages)).
-
-[![CI](https://github.com/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem/actions/workflows/ci.yml/badge.svg)](https://github.com/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem/actions/workflows/ci.yml)
 
 ## Features
 
@@ -84,7 +107,7 @@ collection (unified package repo:
     the backup, so the root-only `config.json` there is kept in sync
     automatically — no daemon or dummy service required.
 
-## Install
+## Installation
 
 ### 1. Plugin package
 
@@ -105,27 +128,27 @@ pkg add os-huawei-fibre-modem-*.pkg
 
 #### GitHub Releases
 
-Check the [GitHub Releases](https://github.com/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem/releases)
-page for prebuilt FreeBSD 14 CLI binaries (`huawei-fibre-modem-freebsd14-amd64`,
-`huawei-fibre-modem-freebsd14-arm64`, plus `.sha256` checksums) and, once
-attached to a release, prebuilt `os-huawei-fibre-modem-*.pkg` archives:
+The [`v0.7.0` release](https://github.com/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem/releases/latest)
+publishes FreeBSD 14 `amd64` and `arm64` packages
+(`os-huawei-fibre-modem-0.7.0-amd64.pkg`,
+`os-huawei-fibre-modem-0.7.0-arm64.pkg`), standalone CLI binaries
+(`huawei-fibre-modem-freebsd14-{amd64,arm64}`), and matching `.sha256`
+checksums. Install the `amd64` package on OPNsense:
 
 ```sh
-# When a .pkg archive is attached to the release:
-pkg add os-huawei-fibre-modem-*.pkg
+pkg add -f os-huawei-fibre-modem-0.7.0-amd64.pkg
 ```
 
 If installing or updating only the standalone CLI binary from a release,
 place it at `/usr/local/bin/huawei-fibre-modem` (`chmod 0755`).
 
-#### Unified `opnsense-packages` repository (upcoming)
+#### Unified `opnsense-packages` repository
 
 `os-huawei-fibre-modem` is listed in the
 [hongkongkiwi-opnsense/opnsense-packages](https://github.com/hongkongkiwi-opnsense/opnsense-packages)
-catalog manifest, and becomes installable once a `v*` release attaches a
-`.pkg` archive (releases up to `v0.7.0` publish standalone binaries only).
-After that first `.pkg` release, bootstrap the repository on OPNsense and
-install via `pkg`:
+catalog manifest, and its `v0.7.0` release carries the `.pkg` archives the
+catalog workflow collects. Bootstrap the repository on OPNsense (catalog
+rebuilds run on plugin releases and weekly):
 
 ```sh
 fetch -o /tmp/bootstrap.sh https://github.com/hongkongkiwi-opnsense/opnsense-packages/releases/latest/download/bootstrap.sh && sh /tmp/bootstrap.sh
@@ -271,11 +294,17 @@ build.sh                                         FreeBSD package builder
 Run tests locally:
 
 ```sh
-cargo test --manifest-path cli/Cargo.toml
+cargo test --locked --manifest-path cli/Cargo.toml
 ```
+
+## Related OPNsense Plugins
+
+Part of the [`hongkongkiwi-opnsense`](https://github.com/hongkongkiwi-opnsense) OPNsense plugin collection:
+
+- **[`opnsense-packages`](https://github.com/hongkongkiwi-opnsense/opnsense-packages)** — Unified signed FreeBSD/OPNsense `pkg` repository.
+- **[`os-authmonkey`](https://github.com/hongkongkiwi-opnsense/opnsense-os-authmonkey)** — Self-hosted identity provider, forward-auth SSO and OAuth 2.1 server for MCP clients.
+- **[`os-turn`](https://github.com/hongkongkiwi-opnsense/opnsense-os-turn)** — Authenticated STUN/TURN server for WebRTC signalling.
 
 ## License
 
 BSD 2-Clause License — see [LICENSE](LICENSE).
-
-More OPNsense plugins and homelab tools: [hongkongkiwi-opnsense](https://github.com/hongkongkiwi-opnsense) · [opnsense-packages](https://github.com/hongkongkiwi-opnsense/opnsense-packages).
