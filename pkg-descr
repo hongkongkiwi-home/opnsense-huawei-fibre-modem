@@ -8,4 +8,4 @@ per-port Ethernet link speeds and counters, user logs, LED control, ONT
 reboot, optional OPNsense Dashboard widgets, Cron integration, and a
 Prometheus-compatible metrics endpoint.
 
-WWW: https://github.com/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem
+WWW: https://github.com/hongkongkiwi-opnsense/opnsense-os-huawei-fibre-modem

@@ -5,8 +5,8 @@
 **Huawei EchoLife & OptiXstar fibre ONT optical telemetry, Ethernet stats, controls, and dashboard widgets for OPNsense.**
 
 <p>
-  <a href="https://github.com/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem/actions/workflows/release.yml"><img src="https://github.com/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem/actions/workflows/release.yml/badge.svg" alt="CI Status" /></a>
-  <a href="https://github.com/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem/releases/latest"><img src="https://img.shields.io/github/v/release/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem?label=release" alt="Latest Release" /></a>
+  <a href="https://github.com/hongkongkiwi-opnsense/opnsense-os-huawei-fibre-modem/actions/workflows/release.yml"><img src="https://github.com/hongkongkiwi-opnsense/opnsense-os-huawei-fibre-modem/actions/workflows/release.yml/badge.svg" alt="CI Status" /></a>
+  <a href="https://github.com/hongkongkiwi-opnsense/opnsense-os-huawei-fibre-modem/releases/latest"><img src="https://img.shields.io/github/v/release/hongkongkiwi-opnsense/opnsense-os-huawei-fibre-modem?label=release" alt="Latest Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-BSD--2--Clause-blue.svg" alt="License: BSD-2-Clause" /></a>
   <img src="https://img.shields.io/badge/OPNsense-24%20%2F%2025%20%2F%2026-D94F00.svg" alt="OPNsense 24 / 25 / 26" />
   <img src="https://img.shields.io/badge/FreeBSD-14%20amd64-AB2B28.svg" alt="FreeBSD 14 amd64" />
@@ -128,7 +128,7 @@ pkg add os-huawei-fibre-modem-*.pkg
 
 #### GitHub Releases
 
-The [`v0.7.0` release](https://github.com/hongkongkiwi-opnsense/opnsense-huawei-fibre-modem/releases/latest)
+The [`v0.7.0` release](https://github.com/hongkongkiwi-opnsense/opnsense-os-huawei-fibre-modem/releases/latest)
 publishes FreeBSD 14 `amd64` and `arm64` packages
 (`os-huawei-fibre-modem-0.7.0-amd64.pkg`,
 `os-huawei-fibre-modem-0.7.0-arm64.pkg`), standalone CLI binaries
